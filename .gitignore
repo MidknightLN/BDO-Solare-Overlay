@@ -1,0 +1,16 @@
+# 虛擬環境
+.venv/
+
+# 個人資料：角色名、黑名單、從遊戲讀到的分數、主面板位置
+config.json
+
+# 場次快取、個人檔案、判斷紀錄、OCR 除錯截圖（含其他玩家名字）
+cache/
+
+# 遊戲畫面樣本（含其他玩家名字與畫面）
+samples/
+
+# Python 暫存
+__pycache__/
+*.pyc
+.pytest_cache/
