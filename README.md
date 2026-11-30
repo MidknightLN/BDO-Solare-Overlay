@@ -1,5 +1,7 @@
 # BDO Solare Overlay
 
+**繁體中文** | [English](README.en.md)
+
 黑色沙漠「索拉雷競技場」3v3 的進場判斷 overlay。**資料來源：Down Attack**（Public Solare API）。
 
 - **進場等待時**：自動讀語音頻道裡的隊友名字 → 查 Down Attack → 顯示「建議打／勝率偏低建議退」與原因
