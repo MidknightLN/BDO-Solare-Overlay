@@ -30,8 +30,14 @@ def test_rating_gap_rule():
     assert v == "退出" and "A" in log[0]
 
 
-def test_rating_gap_not_applied_above_floor():
-    v, _ = decide(PROFILE, 1800, [mate("A", 0, 1), mate("B", 11, 1)], [1450, 1800])
+def test_rating_gap_applies_at_high_rating():
+    # 不設分數下限：高分段差 150 也要退
+    v, log = decide(PROFILE, 1800, [mate("A", 0, 1), mate("B", 11, 1)], [1650, 1800])
+    assert v == "退出" and "A" in log[0]
+
+
+def test_rating_gap_below_threshold():
+    v, _ = decide(PROFILE, 1800, [mate("A", 0, 1), mate("B", 11, 1)], [1651, 1800])
     assert v == "打"
 
 

@@ -187,7 +187,7 @@ def section_backtest(matches, nick, profile, min_rating):
         s[1] += int(bool(m["is_winner"]))
         s[2] += vary
         if verdict == "退出":
-            key = "0 抓" if "0 抓" in log[0] else ("分差" if "低於" in log[0] else "總分")
+            key = "0 抓" if "0 抓" in log[0] else ("分差" if "比你低" in log[0] else "總分")
             rs = reasons[key]
             rs[0] += 1
             rs[1] += int(bool(m["is_winner"]))

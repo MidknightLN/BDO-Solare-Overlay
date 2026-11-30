@@ -164,4 +164,4 @@ def test_evaluate_uses_live_rating():
     mates = [{"nick": "A", "class": 0, "branch": 1, "recent_wr": 0.5, "recent_n": 20},
              {"nick": "B", "class": 0, "branch": 1, "recent_wr": 0.5, "recent_n": 20}]
     assert S.evaluate(prof, None, mates, [1390, 1500])[0] == "退出"
-    assert S.evaluate(prof, 1550, mates, [1390, 1500])[0] == "打"
+    assert S.evaluate(prof, 1530, mates, [1390, 1500])[0] == "打"   # 差 140 < 150

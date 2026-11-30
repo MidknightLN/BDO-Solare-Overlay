@@ -87,8 +87,7 @@ def class_label(class_type, branch):
 
 # ---------------------------------------------------------------- 規則參數
 RULES = {
-    "rating_gap_hard": 200,     # 隊友比你低這麼多分 → 直接退
-    "rating_gap_floor": 1400,   # 但只在隊友分數低於此值時才適用；高分段的人都會玩，差距影響小
+    "rating_gap_hard": 150,     # 隊友比你低這麼多分 → 直接退（2026-12-01 回測 298 場：新增 18 場勝率 22%，不設分數下限）
     "zero_grab_hard": True,     # 我方 0 抓 → 直接退（前後半季驗證都成立）
     "recent_n": 20,             # 近期勝率看幾場
     "recent_low": 0.40,         # 近期勝率低於此 → -1
@@ -422,9 +421,8 @@ def decide(profile, my_rating, mates, mate_ratings):
 
     for t, r in zip(mates, mate_ratings):
         if (my_rating is not None and r is not None
-                and r < R["rating_gap_floor"]
                 and my_rating - r >= R["rating_gap_hard"]):
-            return "退出", [f"{t['nick']} 分數 {r}（低於 {R['rating_gap_floor']}）且比你低 {my_rating - r:.0f}"]
+            return "退出", [f"{t['nick']} 分數 {r}，比你低 {my_rating - r:.0f}（≥ {R['rating_gap_hard']}）"]
     # 分數抓不到時分差規則等於沒檢查，要讓使用者知道
     if my_rating is None:
         log.append("你的分數未知：分差規則未檢查")
