@@ -165,3 +165,29 @@ def test_evaluate_uses_live_rating():
              {"nick": "B", "class": 0, "branch": 1, "recent_wr": 0.5, "recent_n": 20}]
     assert S.evaluate(prof, None, mates, [1390, 1500])[0] == "退出"
     assert S.evaluate(prof, 1530, mates, [1390, 1500])[0] == "打"   # 差 140 < 150
+
+
+def test_blacklist_keeps_other_reasons():
+    prof = {"my_class": [30, 1], "zero_grab_adj": -0.20, "class_adj": {}, "rating": 1600}
+    mates = [{"nick": "壞人甲", "class": 31, "branch": 1, "recent_wr": 0.5, "recent_n": 20},
+             {"nick": "B", "class": 21, "branch": 2, "recent_wr": 0.5, "recent_n": 20}]
+    v, log = S.evaluate(prof, 1600, mates, [1600, 1600], blacklist=["壞人甲"])
+    assert v == "退出" and "黑名單" in log[0] and any("0 抓" in s for s in log)
+
+
+def test_headlines_reminder_only():
+    prof = {"my_class": [30, 1], "zero_grab_adj": -0.20, "class_adj": {}, "rating": 1700}
+    mates = [{"nick": "壞人甲", "class": 31, "branch": 1, "recent_wr": 0.5, "recent_n": 20},
+             {"nick": "B", "class": 21, "branch": 2, "recent_wr": 0.5, "recent_n": 20}]
+    v, log = S.evaluate(prof, 1700, mates, [1500, 1700], blacklist=["壞人甲"])
+    hs = S.headlines(v, log)
+    assert hs == ["你標記過的玩家：壞人甲", "當前隊友分數落差較大，需小心", "當前隊友組合 0 抓技，較為弱勢"]
+    assert not any("退" in h for h in hs)          # 只提醒，不出現「退」
+
+
+def test_headlines_none_when_ok():
+    prof = {"my_class": [30, 1], "zero_grab_adj": 0, "class_adj": {}, "rating": 1600}
+    mates = [{"nick": "A", "class": 0, "branch": 1, "recent_wr": 0.5, "recent_n": 20},
+             {"nick": "B", "class": 0, "branch": 1, "recent_wr": 0.5, "recent_n": 20}]
+    v, log = S.evaluate(prof, 1600, mates, [1600, 1600])
+    assert v == "打" and S.headlines(v, log) == []

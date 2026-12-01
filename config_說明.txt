@@ -1,0 +1,28 @@
+config.json 設定說明（改完重開 overlay 生效；填錯時 cmd 會顯示 [設定] 並改用預設值）
+
+my_nick              家族名（不是角色名）
+region               伺服器：TW NA EU KR JP SA ASIA RU TR
+hint_language        顯示語言：zh-TW 中文 / en 英文
+blacklist            標記過的玩家（主面板按「標記」會自動加入）
+show_in_screenshot   true＝截圖看得到 overlay（回報問題用），平常 false
+my_rating、pos       程式自動更新，不用改
+
+hints（提醒開關，true 開 / false 關）
+  blacklist          隊友是標記過的玩家
+  rating_gap         隊友分數落差大
+  zero_grab          我方 0 抓（只在你 0 抓時勝率較低才提醒）
+  recent_wr          隊友近期勝率偏低
+  opp_high           對手比你高很多＋最低分隊友「注意保護」
+  opp_low            對手比你低很多「可優先針對」
+
+rules（門檻）
+  rating_gap_hard    隊友比你低幾分就提醒（150）
+  opp_gap            對手比你高／低幾分就提示（150）
+  zero_grab_remind   你 0 抓時勝率低多少才提醒（-0.05＝低 5%）
+  recent_low         隊友近 20 場勝率低於多少算偏低（0.4＝40%）
+  class_score        職業相性是否計分（false＝只當參考）
+
+keywords（選用：其他語言的遊戲畫面文字，沒填也能偵測）
+  waiting            等待入場的文字，例 ["Waiting for other participants"]
+  voice_panel        語音面板標題，例 ["Arena of Solare"]
+  solare_panel       索拉雷面板標題（讀自己分數用；讀不到會改用 API 查一次）

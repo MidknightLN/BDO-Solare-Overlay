@@ -16,7 +16,11 @@ import numpy as np
 from solare.session import similar
 
 from solare.ocr import ocr_lines, upscale
+from solare import layout as L
 
+# 以下區域是 2560x1369、介面 100% 的值（solare.layout.Layout() 的預設）；
+# 實際偵測用 MatchTracker.layout（依畫面大小與介面縮放比例自動調整）
+_L0 = L.Layout()
 # 紅藍比分條：左紅右藍（等待中偏暗、開打後變亮，兩種都要認）
 BARS = (0.36, 0.090, 0.64, 0.105)
 # 中上狀態文字（「正在等待其他參加者入場…」＋倒數）
@@ -26,6 +30,9 @@ PANEL_SEARCH = (0.50, 0.0, 1.0, 0.60)
 # 名字區塊相對標題左下角的偏移與大小（比例）；左邊避開頭像圖示、右邊避開麥克風開關
 PANEL_NAMES_DX, PANEL_NAMES_DY = 0.010, 0.012
 PANEL_NAMES_W, PANEL_NAMES_H = 0.105, 0.115
+# 名字左邊的職業圖示：截一條比較寬的帶（標題位置每次讀到的 x 會差二十幾像素），
+# 再依每個名字文字的起點往左切圖示（比例；2560x1369 樣本量測）
+VOICE_STRIP_DX0, VOICE_STRIP_DX1 = -0.025, 0.035
 
 # 開打後左右的隊伍欄（等級＋名字），左 = 我方、右 = 敵方
 SIDE_LEFT = (0.0, 0.42, 0.135, 0.585)
@@ -36,6 +43,12 @@ SIDE_LINE = re.compile(r"^(\d{1,3})(\S{2,}?)[•·\-。.]*$")
 SOLARE_PANEL_TITLE = (0.205, 0.17, 0.30, 0.205)
 MY_RATING = (0.205, 0.285, 0.26, 0.33)
 RATING_RE = re.compile(r"^\d{3,4}$")
+
+# 右上角伺服器名稱（例：平常「巴雷諾斯-3」，進索拉雷後是另一個伺服器「馬羅尼-2」）
+SERVER = (0.92, 0.0, 1.0, 0.03)
+SERVER_RE = re.compile(r"([^\W\d_]{2,}?)\s*[-一－—~]\s*(\d{1,2})")
+# 介面小時字很小、常漏字（「馬羅尼-2」讀成「馬.它一2」）：取時間（AM/PM）前面那一段當伺服器文字，用相似度比對
+SERVER_TOKEN = re.compile(r"^(.*?\d{1,2})\s*[APＡＰ][MVＭ]?\s*\d")
 
 WAITING_KEY = "等待其他參加者"
 PANEL_KEYS = ("索拉雷", "技場")
@@ -58,39 +71,84 @@ def bars_present(bars_img):
     return bool(red_ok and blue_ok)
 
 
-def is_waiting(center_img):
-    return WAITING_KEY in "".join(t for t, _ in ocr_lines(upscale(center_img)))
+def find_bars(img):
+    """比分條在 layout.BARS_SEARCH 截圖中的 (頂端, 底端) 像素；找不到 None。"""
+    return L.find_bars(img)
 
 
-def _find_panel_header(search_img):
-    """在搜尋區塊中找「索拉雷競技場」，回傳 (x1, y2) 像素位置；找不到 None。"""
-    for text, (x1, _, _, y2) in ocr_lines(search_img):
-        if any(k in text for k in PANEL_KEYS):
-            return x1, y2
+def read_server(img, scale=3):
+    """右上角伺服器文字（時間前面那一段，例「馬羅尼一2」）；讀不到回傳 None（約 40ms）。
+    scale：放大倍率（介面越小字越小，要放越大）。字可能讀錯幾個，比對用 same_server()。"""
+    for text, _ in ocr_lines(upscale(img, scale)):
+        t = text.replace(" ", "")
+        m = SERVER_TOKEN.match(t)
+        if m and len(m.group(1)) >= 2:
+            return m.group(1)
+        m = SERVER_RE.search(t)
+        if m:
+            return f"{m.group(1)}-{m.group(2)}"
     return None
 
 
-def read_my_rating(grab):
+def same_server(a, b):
+    """兩次讀到的伺服器文字是不是同一個：最後的編號要一樣，而且文字夠像（容許漏字、錯字）。
+    實測：同伺服器漏字版本相似度 0.67～0.89；不同伺服器（馬羅尼-2 vs 巴雷諾斯-3）約 0.2。"""
+    if a == b:
+        return True
+    if a[-1:] != b[-1:]:
+        return False
+    return SequenceMatcher(None, a, b).ratio() >= 0.5
+
+
+def _keys(kind, builtin):
+    """內建繁中關鍵字＋config.json 自訂的其他語言關鍵字。"""
+    from solare import advisor as A
+    return tuple(builtin) + tuple(A.KEYWORDS.get(kind, ()))
+
+
+def is_waiting(center_img):
+    text = "".join(t for t, _ in ocr_lines(upscale(center_img)))
+    return any(k in text for k in _keys("waiting", (WAITING_KEY,)))
+
+
+def _find_panel_header(search_img, my_nick=None, layout=None, origin=(0, 0)):
+    """在搜尋區塊中找語音面板標題「索拉雷競技場」，回傳標題左下角 (x, y) 像素位置；找不到 None。
+    找不到標題時（其他語言、標題沒讀到）改找自己的家族名：語音面板第一個就是自己，從名字位置推回標題位置。"""
+    lines = ocr_lines(search_img)
+    for text, (x1, _, _, y2) in lines:
+        if any(k in text for k in _keys("voice_panel", PANEL_KEYS)):
+            return x1, y2
+    if my_nick and layout is not None:
+        h, w = layout.h, layout.w
+        for text, (x1, y1, _, y2) in lines:
+            if is_me(text, my_nick):
+                hx, hy = layout.header_from_me((origin[0] + x1) / w, (origin[1] + (y1 + y2) / 2) / h)
+                return hx * w - origin[0], hy * h - origin[1]
+    return None
+
+
+def read_my_rating(grab, layout=_L0):
     """索拉雷面板開著時讀自己的分數；沒開或讀不到回傳 None。先看標題（約 5ms）才讀分數。"""
-    if not any(k in t for t, _ in ocr_lines(upscale(grab(SOLARE_PANEL_TITLE), 2)) for k in PANEL_KEYS):
+    k = layout.ocr_scale
+    if not any(key in t for t, _ in ocr_lines(upscale(grab(layout.panel_title), k)) for key in _keys("solare_panel", PANEL_KEYS)):
         return None
-    for text, _ in ocr_lines(upscale(grab(MY_RATING), 2)):
+    for text, _ in ocr_lines(upscale(grab(layout.my_rating), k)):
         if RATING_RE.match(text) and 500 <= int(text) <= 3500:
             return int(text)
     return None
 
 
-def find_names_region(full_img):
+def find_names_region(full_img, layout=None, my_nick=None):
     """在右半畫面找語音面板標題，回傳名字區塊的比例座標；找不到回傳 None。
-    整張搜尋約 150ms，所以找到後由 MatchTracker 記住位置，之後只截名字區塊（約 30ms）。"""
+    整張搜尋約 150ms，所以找到後由 MatchTracker 記住位置，之後只截名字區塊（約 30ms）。
+    名字區塊大小依介面縮放比例（layout.s）。"""
     h, w = full_img.shape[:2]
+    layout = L.Layout(w, h, layout.s if layout else 1.0)
     sx, sy = int(w * PANEL_SEARCH[0]), int(h * PANEL_SEARCH[1])
-    hdr = _find_panel_header(crop(full_img, PANEL_SEARCH))
+    hdr = _find_panel_header(crop(full_img, PANEL_SEARCH), my_nick, layout, (sx, sy))
     if hdr is None:
         return None
-    hx, hy = (sx + hdr[0]) / w, (sy + hdr[1]) / h
-    return (hx + PANEL_NAMES_DX, hy + PANEL_NAMES_DY,
-            hx + PANEL_NAMES_DX + PANEL_NAMES_W, hy + PANEL_NAMES_DY + PANEL_NAMES_H)
+    return layout.names_region((sx + hdr[0]) / w, (sy + hdr[1]) / h)
 
 
 def is_me(name, my_nick):
@@ -106,18 +164,25 @@ def pad(img, p=24):
 
 
 def read_names(names_img, my_nick):
-    """讀名字區塊（不含自己；OCR 可能把自己讀成 QZ0XSta「 之類，所以用相似比對排除）。
+    return [n for n, _, _ in read_names_pos(names_img, my_nick)]
+
+
+def read_names_pos(names_img, my_nick):
+    """讀名字區塊 → [(名字, 該行中心 y 佔區塊高度的比例, 文字起點 x 佔區塊寬度的比例)]（不含自己；OCR 可能把自己讀成 QZ0XSta「 之類，所以用相似比對排除）。
     兩種讀法合併（各約 20ms）：
       - 原圖放大 2 倍：實測英數較準（反白會把「傳」讀成「傅」）
       - 只留白字放大 3 倍：實測短中文名較準（「子丑寅卯」原圖版會漏掉中間的字）
     兩邊的寫法都交給 API 驗證，查得到的才採用。補邊：短名字貼邊會整行漏讀。"""
-    names = []
-    big = pad(names_img)
-    for img in (upscale(big, 2), white_only(upscale(big, 3), 80, 120)):
-        for text, _ in ocr_lines(img):
+    names, seen = [], set()
+    P = 24
+    h, w = names_img.shape[:2]
+    big = pad(names_img, P)
+    for scale, img in ((2, upscale(big, 2)), (3, white_only(upscale(big, 3), 80, 120))):
+        for text, (x1, y1, _, y2) in ocr_lines(img):
             t = clean_name(text.strip("()（）)」「:：;'\"!|.,•·十"))
-            if len(t) >= 2 and not is_me(t, my_nick) and t not in names:
-                names.append(t)
+            if len(t) >= 2 and not is_me(t, my_nick) and t not in seen:
+                seen.add(t)
+                names.append((t, ((y1 + y2) / 2 / scale - P) / h, (x1 / scale - P) / w))
     return names
 
 
@@ -200,25 +265,34 @@ class SideVote:
     """隊伍欄多張投票，依「列」分組：每側固定三列，同一列讀到的名字都是同一個人的不同寫法。
     （實測 OCR 會讀成「東南西北-一」「WXYYTⅡ」等，用名字相似度分組會變成多出來的人、疊在同一列）"""
 
-    def __init__(self):
+    def __init__(self, slots=SIDE_SLOTS, tolerance=0.025):
+        self.rows_y, self.tol = tuple(slots), tolerance   # 三列血條中心 y（比例）、容許誤差
         self.slots = defaultdict(Counter)   # 列索引 → {寫法: 次數}
+        self.icons = defaultdict(list)      # 列索引 → [職業圖示]（每列最多 ICONS_PER_NAME 張）
         self.frames = 0
 
-    def add(self, rows):
+    def add(self, rows, icon_of=None):
+        """icon_of(y) → 該列的職業圖示（BGR）；不給就不收圖示。"""
         self.frames += 1
         for name, y in rows:
             name = clean_name(name)                 # 「越長越可能」排序前一定要先清掉結尾雜訊
-            k = min(range(len(SIDE_SLOTS)), key=lambda i: abs(SIDE_SLOTS[i] - y))
-            if abs(SIDE_SLOTS[k] - y) < 0.025:       # 離每一列都太遠的（聊天文字等）不收
+            k = min(range(len(self.rows_y)), key=lambda i: abs(self.rows_y[i] - y))
+            if abs(self.rows_y[k] - y) < self.tol:   # 離每一列都太遠的（聊天文字等）不收
                 self.slots[k][name] += 1
+                if icon_of and len(self.icons[k]) < ICONS_PER_NAME:
+                    icon = icon_of(self.rows_y[k])
+                    if icon is not None:
+                        self.icons[k].append(icon)
 
     def result(self, n=3):
-        """回傳 [(最可能的寫法, 該列 y, 所有寫法依可能性排序)]，由上到下。"""
+        """回傳 [(最可能的寫法, 該列 y, 所有寫法依可能性排序, 圖示判斷的職業或 None, 圖示列表)]，由上到下。"""
+        from solare import icons
         out = []
         for k, c in sorted(self.slots.items()):
             if c:
                 spellings = rank_spellings(c)
-                out.append((spellings[0], SIDE_SLOTS[k], spellings))
+                out.append((spellings[0], self.rows_y[k], spellings, icons.vote(self.icons[k], "side"),
+                            self.icons[k]))
         return out[:n]
 
     def ready(self, n=3):
@@ -228,6 +302,7 @@ class SideVote:
 
 
 MAX_NAME_GROUPS = 4   # 最多回報幾組名字（含 OCR 怪字串），避免雜訊消耗 API 額度
+ICONS_PER_NAME = 5    # 每個人最多留幾張職業圖示（多張投票；也用來在賽後學習）
 
 
 class TeammateVote:
@@ -237,11 +312,21 @@ class TeammateVote:
 
     def __init__(self):
         self.counts = Counter()
+        self.icons = defaultdict(list)      # 寫法 → [語音面板職業圖示]
         self.frames = 0
 
-    def add(self, names):
+    def add(self, names, icons_by_name=None):
         self.frames += 1
         self.counts.update({clean_name(n) for n in names})
+        for n, icon in (icons_by_name or {}).items():
+            n = clean_name(n)
+            if icon is not None and len(self.icons[n]) < ICONS_PER_NAME:
+                self.icons[n].append(icon)
+
+    def icons_for(self, nick):
+        """這個人（含 OCR 錯字寫法）在語音面板截到的所有職業圖示。"""
+        from solare.session import similar
+        return [i for n, lst in self.icons.items() if n.lower() == nick.lower() or similar(n, nick) for i in lst]
 
     def groups(self):
         """[[最可能的寫法, 其他寫法…], …]：每組＝一個人；組依出現次數排序，組內依 rank_spellings。"""
@@ -255,9 +340,14 @@ class TeammateVote:
 
 
 IDLE, WAITING, IN_MATCH = "idle", "waiting", "in_match"
-LEAVE_MISSES = 8        # 連續幾次沒看到紅藍條才算離場（比賽中偶有灰畫面）
+LEAVE_MISSES = 8        # 連續幾次沒看到紅藍條才算離場（比賽中偶有灰畫面）……
+LEAVE_SECONDS = 8.0     # ……而且要連續消失這麼多秒（等待時每 0.4 秒看一次，只看次數會 3 秒就誤判離場）
+LEAVE_SECONDS_SERVER = 30.0   # 讀得到競技場伺服器時，紅藍條只當備用：要消失這麼久才算離場
+SERVER_EVERY = 2.0      # 等待／對戰中每幾秒看一次右上角伺服器
+SERVER_OFF_CONFIRM = 2  # 連續幾次讀到「不是競技場伺服器」才算離場
 START_CONFIRM = 2       # 等待中連續幾次讀不到等待文字才算開打（防單張 OCR 失誤）
 IDLE_CONFIRM = 3        # 有紅藍條但連續幾次都不是等待畫面 → 視為中途加入的比賽
+WAIT_CONFIRM = 2        # 讀不到等待文字時：有紅藍條、連續幾次沒有隊伍欄 → 視為等待入場（不靠文字）
 PANEL_MAX_FRAMES = 8    # 隊伍欄最多讀幾次；面板標題找幾次找不到就回報
 NAMES_EMPTY_RESET = 3   # 名字區塊連續幾次讀不到字 → 面板可能被拖走，重新找標題
 MY_RATING_EVERY = 3     # 場外每幾次 tick 看一次索拉雷面板（讀自己分數，約 5ms）
@@ -282,18 +372,59 @@ class MatchTracker:
         self.debug_dir = debug_dir   # 設定時：每次讀名字都存下截圖與 OCR 結果（診斷讀錯用）
         self.state = IDLE
         self.misses = 0
+        import time
+        self.clock = time.monotonic   # 測試可替換
+        self.last_seen = self.clock()  # 最後一次看到紅藍條的時間
+        self.arena_server = None       # 進場時右上角的伺服器（離開競技場就會變回原本的伺服器）
+        self.no_side = 0               # 有紅藍條但沒有隊伍欄的連續次數（不靠文字判斷等待入場）
+        self.server_off = 0
+        self.server_checked = -1e9
         self.nowait = 0
         self.sides = None   # 開打後讀隊伍欄的投票；讀完設回 None
         self.idle_ticks = 0
         self.my_rating = None
+        self.vote = TeammateVote()
+        self.last_sides = None   # 本場讀到的隊伍欄 (我方列, 敵方列)：賽後學習職業圖示用
+        self.layout = L.Layout()  # 畫面版面（set_screen 設畫面大小；縮放比例從比分條量）
+        self._scales = []         # 最近幾次量到的縮放比例（取中位數，避免單張誤差）
+
+    def set_screen(self, w, h):
+        """遊戲畫面大小（實體像素）；換解析度時呼叫，縮放比例沿用到下次量到比分條。"""
+        if (w, h) != (self.layout.w, self.layout.h):
+            self.layout = L.Layout(w, h, self.layout.s)
+
+    def _update_scale(self, top_px):
+        s = L.scale_from_bar_top(top_px)
+        if s is None:
+            return
+        self._scales = (self._scales + [s])[-5:]
+        med = sorted(self._scales)[len(self._scales) // 2]
+        if abs(med - self.layout.s) > 0.02:
+            self.layout = L.Layout(self.layout.w, self.layout.h, med)
+
+    def _bars(self, grab):
+        """比分條在不在；在的話順便更新介面縮放比例。"""
+        img = grab(L.BARS_SEARCH)
+        bb = find_bars(img)
+        if bb is None:
+            return False
+        if img is not None:
+            # 比分條高度應該約 40px × 縮放比例；差太多（別的紅藍色東西）不算
+            s = L.scale_from_bar_top(bb[0])
+            if s is None or not (25 <= (bb[1] - bb[0]) / s <= 60):
+                return False
+            self._update_scale(bb[0])
+        return True
 
     def _enter_match(self):
         self.state = IN_MATCH
-        self.sides = (SideVote(), SideVote(), [0])
+        lay = self.layout
+        self.sides = (SideVote(lay.slots, lay.slot_tolerance), SideVote(lay.slots, lay.slot_tolerance), [0])
 
     def _enter_waiting(self):
         self.state = WAITING
         self.vote = TeammateVote()
+        self.last_sides = None
         self.names_region = None
         self.header_tries = 0
         self.empty_streak = 0
@@ -304,40 +435,89 @@ class MatchTracker:
         """兩位隊友都已在 API 查到 → 停止讀面板（由呼叫端在驗證完後告知）。"""
         self.panel_done = True
 
+    def _leave(self, ev):
+        self.state, self.sides, self.nowait = IDLE, None, 0
+        self.arena_server, self.server_off = None, 0
+        ev.append(("left",))
+
+    def _check_server(self, grab):
+        """等待／對戰中每 SERVER_EVERY 秒讀右上角伺服器。回傳 True＝已回到別的伺服器（離場）。
+        第一次讀到的當作競技場伺服器；OCR 錯一個字視為同一個。"""
+        if self.clock() - self.server_checked < SERVER_EVERY:
+            return False
+        self.server_checked = self.clock()
+        try:
+            s = read_server(grab(self.layout.server), self.layout.ocr_scale)
+        except Exception:
+            s = None
+        if s is None:
+            return False
+        if self.arena_server is None:
+            self.arena_server = s
+            return False
+        if same_server(s, self.arena_server):
+            self.server_off = 0
+            return False
+        self.server_off += 1
+        return self.server_off >= SERVER_OFF_CONFIRM
+
     def tick(self, grab):
         ev = []
-        if not bars_present(grab(BARS)):
+        if self.state != IDLE and self._check_server(grab):
+            self._leave(ev)
+            return ev
+        if not self._bars(grab):
             self.misses += 1
-            if self.state != IDLE and self.misses >= LEAVE_MISSES:
-                self.state, self.sides, self.nowait = IDLE, None, 0
-                ev.append(("left",))
+            limit = LEAVE_SECONDS_SERVER if self.arena_server else LEAVE_SECONDS
+            if (self.state != IDLE and self.misses >= LEAVE_MISSES
+                    and self.clock() - self.last_seen >= limit):
+                self._leave(ev)
             elif self.state == IDLE:
                 self._tick_my_rating(grab, ev)
             return ev
-        self.misses = 0
+        self.misses, self.last_seen = 0, self.clock()
 
         if self.state == IN_MATCH:
             self._tick_sides(grab, ev)
             return ev
 
-        waiting = is_waiting(grab(CENTER))
+        waiting = is_waiting(grab(self.layout.center))
         if not waiting:
             self.nowait += 1
-            if self.state == IDLE and self.nowait >= IDLE_CONFIRM:
-                self._enter_match()     # 中途才開程式／已開打：不做進場判斷，只讀隊伍欄
-            elif self.state == WAITING and self.nowait >= START_CONFIRM:
+            lay = self.layout
+            if self.state == IDLE:
+                # 讀不到等待文字（其他語言的遊戲畫面、或被擋住）：改看隊伍欄。
+                # 有比分條但還沒有隊伍欄＝等待入場；左右都有隊伍欄＝已開打（中途才開程式）。
+                # 要左右「都」有：左邊常疊到聊天視窗，時間戳記「(20:39)」會被讀成一列
+                if read_side(grab(lay.side_left), lay.side_left) and read_side(grab(lay.side_right), lay.side_right):
+                    self.no_side = 0
+                    if self.nowait >= IDLE_CONFIRM:
+                        self._enter_match()
+                    return ev
+                self.no_side += 1
+                if self.no_side < WAIT_CONFIRM:
+                    return ev
+                self._enter_waiting()
+                ev.append(("waiting",))
+                self._tick_panel(grab, ev)
+                return ev
+            if self.state == WAITING and self.nowait >= START_CONFIRM:
                 # 等待文字讀不到「不等於」開打（關語音頻道等操作會擋住／讀不到，實際誤判過）。
                 # 要看到開打的實際證據：左右隊伍欄都出現了，才算開打。
-                lr = read_side(grab(SIDE_LEFT), SIDE_LEFT)
-                rr = read_side(grab(SIDE_RIGHT), SIDE_RIGHT)
+                lay = self.layout
+                lr = read_side(grab(lay.side_left), lay.side_left)
+                rr = read_side(grab(lay.side_right), lay.side_right)
                 if lr and rr:
                     self._enter_match()
                     left, right, _ = self.sides
                     left.add(lr)                    # 剛讀到的直接算進投票，不浪費
                     right.add(rr)
                     ev.append(("started",))
+                    return ev
+            if self.state == WAITING:
+                self._tick_panel(grab, ev)          # 讀不到等待文字也繼續讀語音面板（其他語言）
             return ev
-        self.nowait = 0
+        self.nowait, self.no_side = 0, 0
         if self.state == IDLE:
             self._enter_waiting()
             ev.append(("waiting",))
@@ -362,7 +542,7 @@ class MatchTracker:
         self.idle_ticks += 1
         if self.idle_ticks % MY_RATING_EVERY:
             return
-        r = read_my_rating(grab)
+        r = read_my_rating(grab, self.layout)
         if r is not None and r != self.my_rating:
             self.my_rating = r
             ev.append(("my_rating", r))
@@ -373,35 +553,64 @@ class MatchTracker:
         if self.names_region is None:
             self.header_tries += 1
             full = grab(None)
-            self.names_region = find_names_region(full)
+            self.names_region = find_names_region(full, self.layout, self.my_nick)
             if self.names_region is None:
                 if self.header_tries == PANEL_MAX_FRAMES:
                     self._debug("panel_missing_full", full, "找不到語音面板標題")
                     ev.append(("panel_missing",))
                 return
         img = grab(self.names_region)
-        names = read_names(img, self.my_nick)
+        pos = read_names_pos(img, self.my_nick)
+        names = [n for n, _, _ in pos]
         self._debug("panel", img, names)
         self.empty_streak = 0 if names else self.empty_streak + 1
         if self.empty_streak >= NAMES_EMPTY_RESET:
             self.names_region, self.empty_streak = None, 0
-        self.vote.add(names)
+        self.vote.add(names, self._voice_icons(grab, pos))
         groups = self.vote.candidates()
         spellings = {s for g in groups for s in g}
         if spellings - self.reported:   # 新名字或新寫法（第一次看到就回報；錯字查不到時要能改查正確寫法）
             self.reported |= spellings
             ev.append(("teammates", groups))
 
+    @staticmethod
+    def _side_icon_fn(img, side, region):
+        from solare import icons
+        if img is None:
+            return None
+        return lambda y: icons.side_icon(img, side, y, region)
+
+    def _voice_icons(self, grab, pos):
+        """名字旁的語音面板職業圖示 {名字: 圖示}；截圖失敗就不收（不影響讀名字）。"""
+        from solare import icons
+        if not pos or self.names_region is None:
+            return {}
+        x1, y1, x2, y2 = self.names_region
+        sx0, sx1 = self.layout.voice_strip(self.names_region)
+        size, gap = self.layout.voice_icon
+        try:
+            strip = grab((sx0, y1, sx1, y2))
+            if strip is None:
+                return {}
+            # 除錯／重建用：存下圖示帶與位置，tools/build_icon_fingerprints.py 之後可以整批重建語音面板指紋
+            import json
+            self._debug("vstrip", strip, json.dumps({"sx0": sx0, "sx1": sx1, "x1": x1, "x2": x2,
+                                                     "pos": [list(p) for p in pos]}, ensure_ascii=False))
+            return {n: icons.voice_icon(strip, sx0, sx1, yf, x1 + xf * (x2 - x1), size, gap) for n, yf, xf in pos}
+        except Exception:
+            return {}
+
     def _tick_sides(self, grab, ev):
         if not self.sides:
             return
         left, right, tries = self.sides
-        li, ri = grab(SIDE_LEFT), grab(SIDE_RIGHT)
-        lr, rr = read_side(li, SIDE_LEFT), read_side(ri, SIDE_RIGHT)
+        lay = self.layout
+        li, ri = grab(lay.side_left), grab(lay.side_right)
+        lr, rr = read_side(li, lay.side_left), read_side(ri, lay.side_right)
         self._debug("left", li, [n for n, _ in lr])
         self._debug("right", ri, [n for n, _ in rr])
-        left.add(lr)
-        right.add(rr)
+        left.add(lr, self._side_icon_fn(li, "left", lay.side_left))
+        right.add(rr, self._side_icon_fn(ri, "right", lay.side_right))
         tries[0] += 1
         if (left.ready() and right.ready()) or tries[0] >= PANEL_MAX_FRAMES:
             # 我方不一定在左邊（看分到紅色或黑色太陽）：有自己名字的那一欄才是我方
@@ -412,5 +621,7 @@ class MatchTracker:
             me_right = any(has_me(r) for r in rr) and not any(has_me(r) for r in lr)
             mine_rows, enemy_rows, mine_side = (rr, lr, "right") if me_right else (lr, rr, "left")
             mine = [r for r in mine_rows if not has_me(r)]
-            ev.append(("sides", mine, enemy_rows, mine_side))
+            me_y = next((r[1] for r in mine_rows if has_me(r)), None)   # 自己那一列（顯示自己的資訊，不查 API）
+            self.last_sides = (mine_rows, enemy_rows)
+            ev.append(("sides", mine, enemy_rows, mine_side, me_y))
             self.sides = None

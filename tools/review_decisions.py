@@ -1,19 +1,18 @@
 """判斷紀錄分析（規格第 8 節）。資料來源：Down Attack。
 
 用法（專案根目錄）：
-  .venv\\Scripts\\python.exe -m tools.review_decisions 你的角色名            # 統計＋對回結果＋回測
-  .venv\\Scripts\\python.exe -m tools.review_decisions 你的角色名 --pages 12 # 回測用幾頁（每頁 50 場，預設全季）
+  .venv\\Scripts\\python.exe -m tools.review_decisions 你的家族名            # 統計＋對回結果＋回測
+  .venv\\Scripts\\python.exe -m tools.review_decisions 你的家族名 --pages 12 # 回測用幾頁（每頁 50 場，預設全季）
 
 三部分：
-  1. 紀錄統計：overlay 記下的每場判斷，退了幾場、打了幾場，依「建議 × 實際」分組
+  1. 紀錄統計：overlay 記下的每場判斷，退了幾場、打了幾場，依「有沒有提醒 × 實際」分組
   2. 對回結果：打了的場次用「時間＋隊友名字」對上你的對戰紀錄，補上勝負與加減分
      （結果存 cache/decision_results.json，不改原始紀錄）
-  3. 回測：拿你過去打完的場次套同一套規則，看「會被建議退」的場次實際輸贏多少分
-     ＝ 估算照建議退出能省多少分
+  3. 回測：拿你過去打完的場次套同一套規則，看「會有提醒」的場次實際輸贏多少分
+     ＝ 估算有提醒時退出能省多少分
 限制：
   - API 只有打完的場次，退掉的場次無法得知「如果打了會怎樣」，只能用回測估算
   - 回測不含「隊友近 20 場勝率」規則（拿不到當時的近期勝率）
-  - 職業相性是用同一批場次算出來的（樣本內），回測結果會偏樂觀
 """
 import argparse
 import json
@@ -111,7 +110,7 @@ def section_log(log):
     table = defaultdict(int)
     for r in log:
         table[(r.get("verdict"), r.get("outcome"))] += 1
-    name = {"打": "建議打", "退出": "建議退", None: "資料不足"}
+    name = {"打": "沒提醒", "退出": "有提醒", None: "資料不足"}
     for v in ("打", "退出", None):
         cells = [f"實際{o} {table[(v, o)]}" for o in ("打", "退")]
         if any(table[(v, o)] for o in ("打", "退")):
@@ -147,7 +146,7 @@ def section_backfill(log, matches, nick, results):
     matched = [(r, x) for r, x in rows if x]
     print(f"   打了 {len(rows)} 場，對到結果 {len(matched)} 場"
           + (f"（{len(rows) - len(matched)} 場還沒在 API 出現或對不到）" if len(matched) < len(rows) else ""))
-    for v, label in (("打", "建議打"), ("退出", "建議退但打了")):
+    for v, label in (("打", "沒提醒"), ("退出", "有提醒")):
         sub = [x for r, x in matched if r.get("verdict") == v]
         if sub:
             w = sum(1 for x in sub if x["is_winner"])
@@ -187,7 +186,8 @@ def section_backtest(matches, nick, profile, min_rating):
         s[1] += int(bool(m["is_winner"]))
         s[2] += vary
         if verdict == "退出":
-            key = "0 抓" if "0 抓" in log[0] else ("分差" if "比你低" in log[0] else "總分")
+            tag = getattr(log[0], "tag", None)
+            key = {"zero_grab": "0 抓", "rating_gap": "分差"}.get(tag, "總分")
             rs = reasons[key]
             rs[0] += 1
             rs[1] += int(bool(m["is_winner"]))
@@ -195,7 +195,7 @@ def section_backtest(matches, nick, profile, min_rating):
     total = sum(s[0] for s in stats.values())
     print(f"   場數 {total}" + (f"（賽前分數 ≥ {min_rating}）" if min_rating else "")
           + f"；rank_rating 判定為{'賽後' if after else '賽前'}分數")
-    for v, label in (("打", "會建議打"), ("退出", "會建議退")):
+    for v, label in (("打", "不會提醒"), ("退出", "會提醒")):
         n, w, pts = stats[v]
         if n:
             print(f"   {label}：{n} 場 {w} 勝 {n - w} 敗（{w / n:.0%}），分數 {pts:+d}")
@@ -203,8 +203,8 @@ def section_backtest(matches, nick, profile, min_rating):
         print(f"     └ {k}：{n} 場（{w / n:.0%}），分數 {pts:+d}")
     n, w, pts = stats["退出"]
     if n:
-        print(f"   → 若這 {n} 場都退出，估計少掉 {-pts:+d} 分"
-              f"（假設退出不扣分；職業相性是樣本內計算，實際效果會打折）")
+        print(f"   → 有提醒的這 {n} 場若都退出，估計少掉 {-pts:+d} 分"
+              f"（假設退出不扣分）")
 
 
 def main():
@@ -212,7 +212,11 @@ def main():
     ap.add_argument("nick")
     ap.add_argument("--pages", type=int, default=12, help="回測抓幾頁自己的場次（每頁 50）")
     ap.add_argument("--min-rating", type=int, default=1350, help="回測只看賽前分數 ≥ 此值的場次")
+    ap.add_argument("--region", default=None, help=f"伺服器：{'/'.join(A.REGIONS)}（預設讀 config.json，沒有就 TW）")
     a = ap.parse_args()
+    A.set_region(a.region or A.config_region())
+    for w in A.apply_settings(A.read_config()):     # 自訂的門檻也套用到回測
+        print("[設定]", w)
 
     log = load_log()
     section_log(log)

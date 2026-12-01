@@ -2,11 +2,12 @@
 
 用法（專案根目錄）：
   .venv\\Scripts\\pythonw.exe app.py              # 讀 config.json 的 my_nick
-  .venv\\Scripts\\python.exe  app.py 你的角色名     # 第一次：指定你的角色名稱（會存進 config.json）
+  .venv\\Scripts\\python.exe  app.py 你的家族名     # 第一次：指定你的家族名稱（會存進 config.json）
 
 運作：背景每秒看一次遊戲畫面（遊戲在前景才看）→ 偵測到「等待入場」自動彈出 →
-讀語音面板的隊友 → 查 Down Attack → 顯示建議。開打後自動隱藏。工作列右下圖示可結束。
+讀語音面板的隊友 → 查 Down Attack → 顯示提醒。開打後自動隱藏。工作列右下圖示可結束。
 """
+import argparse
 import ctypes
 import html
 import json
@@ -19,13 +20,15 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QGridLayout, QHBoxLayout
                                QLineEdit, QMenu, QPushButton, QSystemTrayIcon, QVBoxLayout, QWidget)
 
 from solare import advisor as A
+from solare import icons
+from solare.i18n import t as T
 from solare import session as S
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 CONFIG_PATH = os.path.join(ROOT, "config.json")
 TICK_MS = 1000       # 平常每秒一次：只截比分條一小塊（約 1ms）
 TICK_FAST_MS = 400   # 等待入場、還沒查到兩位隊友時：每 0.4 秒讀一次語音面板（約 100ms／次，只持續到查到為止）
-HIDE_AFTER_START_MS = 5000
+HIDE_AFTER_START_MS = 5000   # 開打後幾毫秒把主面板縮成一行
 WDA_EXCLUDEFROMCAPTURE = 0x11
 SW_HIDE, SW_SHOWNOACTIVATE = 0, 4
 # overlay 預設不出現在截圖裡（才不會擋住偵測）。config.json 設 "show_in_screenshot": true 可暫時關閉，
@@ -46,9 +49,12 @@ def load_config():
         return {}
 
 
-def save_config(cfg):
-    with open(CONFIG_PATH, "w", encoding="utf-8") as f:
-        json.dump(cfg, f, ensure_ascii=False, indent=1)
+def save_config(cfg, keys):
+    """只寫回這次改的欄位：先讀檔案目前內容再更新，不會蓋掉程式執行中手動編輯 config.json 的其他欄位。"""
+    disk = load_config()
+    for k in keys:
+        disk[k] = cfg[k]
+    A.write_json(CONFIG_PATH, disk, indent=1)
 
 
 # ---------------------------------------------------------------- 背景工作
@@ -63,6 +69,7 @@ class Worker(QObject):
     my_rating = Signal(int)                  # 從遊戲內索拉雷面板讀到的自己分數
     match_summary = Signal(dict)             # 每場結束：API 查詢次數與剩餘額度
     profile_updated = Signal(dict)           # 每場結束後重算的個人檔案（相性）
+    me_summary = Signal(dict)                # 自己的資訊（分數、近 20 場、今日戰績、連勝連敗）
     game_focus = Signal(bool)                # 遊戲是否在前景（畫布跟著顯示／隱藏）
     left = Signal()
 
@@ -70,16 +77,19 @@ class Worker(QObject):
     REFRESH_BACKOFF = (60, 120, 300, 600, 1200)
     REFRESH_TRIES = len(REFRESH_BACKOFF) + 1
 
-    def __init__(self, my_nick, profile):
+    def __init__(self, my_nick, profile, my_rating=None):
         super().__init__()
         self.my_nick = my_nick
         self.profile = profile
+        self.my_rating_val = my_rating or profile.get("rating")   # 自己的分數（遊戲面板讀到的優先）
         self.hwnd = None
         self.known = []   # 本場已查過的玩家 [(資料, 分數)]，開打後沿用
         self.aliases = {}  # 本場使用者手動改正的名字 {OCR 讀到的錯字: 改正後的名字}
         self.refresh_tries = 0
         self.next_refresh = 0.0
         self.game_focus_last = None
+        self.icon_queue = []   # 打完的場次截到的職業圖示，等 API 出現那場紀錄後學習（不花額外 API）
+        self.sides_state = None  # 開打後的雙方資料 [我方, 敵方, 畫面位置, 我方在哪邊]
 
     @Slot()
     def start(self):
@@ -91,6 +101,32 @@ class Worker(QObject):
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.tick)
         self.timer.start(TICK_MS)
+        self._fetch_my_rating_if_missing()
+        self._emit_me()
+
+    def _emit_me(self):
+        """自己的資訊：用本機場次快取計算（不花 API）。"""
+        from solare import history
+        try:
+            ms, _ = history.cached(self.my_nick)
+            self.me_summary.emit(S.my_summary(self.my_nick, ms, self.my_rating_val))
+        except Exception as e:
+            self._log_event(f"自己的資訊計算失敗：{e}")
+
+    def _fetch_my_rating_if_missing(self):
+        """遊戲面板還沒讀過、個人檔案也沒有分數時，才查 API 一次（1 次請求）。"""
+        if self.my_rating_val is not None:
+            return
+        try:
+            d = A.fetch_player(self.my_nick, 1)
+        except A.AdvisorError as e:
+            self._log_event(f"自己的分數查詢失敗：{e}")
+            return
+        r = d and d.get("rank_rating")
+        if r:
+            self.my_rating_val = int(r)
+            self.my_rating.emit(int(r))
+            self._log_event(f"自己的分數由 API 取得：{r}")
 
     @Slot()
     def stop(self):
@@ -119,8 +155,11 @@ class Worker(QObject):
             self.profile, self.refresh_tries = new, 0
             self.profile_updated.emit(new)
             if new.get("rating"):
+                self.my_rating_val = int(new["rating"])
                 self.my_rating.emit(int(new["rating"]))
-            self.status.emit("相性已依最新場次更新")
+            self.status.emit(T("profile_refreshed"))
+            self._learn_icons()
+            self._emit_me()
         else:
             self.refresh_tries -= 1
             if self.refresh_tries:
@@ -145,12 +184,39 @@ class Worker(QObject):
             return
         self._log_event("遊戲關閉 → 視為離場")
         self.tracker.state, self.tracker.sides, self.tracker.misses = "idle", None, 0
-        self.known = []
+        self.tracker.arena_server, self.tracker.server_off = None, 0
+        self._queue_icons()
+        self.known, self.sides_state = [], None
         stats = A.take_stats()
         S.log_decision({"type": "match_summary", **stats})
         self.match_summary.emit(stats)
         self.left.emit()
         self.refresh_tries, self.next_refresh = self.REFRESH_TRIES, 0.0
+
+    def _queue_icons(self):
+        """有開打的場次才收（沒開打就離場的不會有紀錄可以對）：語音面板＋隊伍欄的圖示。"""
+        import datetime
+        tr = self.tracker
+        if tr.last_sides is None:
+            return
+        side = [(r[2], r[4]) for rows in tr.last_sides for r in rows if len(r) > 4 and r[4]]
+        self.icon_queue.append({"time": datetime.datetime.now(), "voice": dict(tr.vote.icons), "side": side})
+        tr.last_sides = None
+
+    def _learn_icons(self):
+        """相性更新成功＝API 已有新場次 → 用那場紀錄標記圖示、更新指紋；太舊（2 小時）對不到的丟掉。"""
+        import datetime
+        if not self.icon_queue:
+            return
+        try:
+            added, keep = S.learn_icons(self.icon_queue, self.my_nick)
+        except Exception as e:
+            self._log_event(f"職業圖示學習失敗：{e}")
+            return
+        limit = datetime.datetime.now() - datetime.timedelta(hours=2)
+        self.icon_queue = [q for q in keep if q["time"] > limit]
+        if added:
+            self._log_event(f"職業圖示學習：新增 {added} 筆")
 
     def _adjust_tick(self):
         """等待入場、還沒查到兩位隊友時加快偵測（還沒開打，不怕延遲；名字越早讀到越早查）；其餘每秒一次。"""
@@ -179,9 +245,15 @@ class Worker(QObject):
             return cap.screenshot(self.hwnd, region)
 
         try:
+            _, _, gw, gh = cap.client_rect_screen(self.hwnd)
+            self.tracker.set_screen(gw, gh)     # 換解析度時偵測區域跟著調整
+        except Exception:
+            pass
+
+        try:
             events = self.tracker.tick(grab)
         except Exception as e:  # 視窗剛關閉、截圖失敗等：下次再試
-            self.status.emit(f"偵測錯誤：{e}")
+            self.status.emit(T("detect_error", e=e))
             self.hwnd = None
             return
         self._adjust_tick()
@@ -190,47 +262,91 @@ class Worker(QObject):
             if kind != "my_rating":
                 self._log_event(kind)
             if kind == "waiting":
-                self.known, self.aliases = [], {}
+                self.known, self.aliases, self.sides_state = [], {}, None
                 self.waiting.emit()
-                self.status.emit("讀取隊友名字中…")
+                self.status.emit(T("reading_names"))
             elif kind == "teammates":
                 self._resolve(ev[1])
             elif kind == "panel_missing":
-                self.status.emit("找不到語音面板（索拉雷競技場），可手動輸入隊友名字")
+                self.status.emit(T("panel_missing"))
             elif kind == "started":
                 self.started.emit()
             elif kind == "sides":
-                self._resolve_sides(ev[1], ev[2], ev[3])
+                self._resolve_sides(ev[1], ev[2], ev[3], ev[4])
             elif kind == "left":
-                self.known = []
+                self._queue_icons()
+                self.known, self.sides_state = [], None
                 stats = A.take_stats()          # 本場 API 查詢次數（上一場結束到現在）
                 S.log_decision({"type": "match_summary", **stats})
                 self.match_summary.emit(stats)
                 self.left.emit()
                 self.refresh_tries, self.next_refresh = self.REFRESH_TRIES, 0.0   # 下一次 tick 就重算相性
             elif kind == "my_rating":
+                self.my_rating_val = ev[1]
                 self.my_rating.emit(ev[1])
+                self._emit_me()
 
-    def _resolve_sides(self, mine_rows, enemy_rows, mine_side):
+    def _my_card(self):
+        """自己的血條旁資訊：用本機場次快取（近 20 場），不查 API（使用者要求不查自己）。"""
+        from solare import history
+        ms, _ = history.cached(self.my_nick)
+        card, _ = S.card_from_player({"user_nickname": self.my_nick, "matches": ms[:A.RULES["recent_n"]]})
+        card["me"] = True
+        return card
+
+    def _resolve_sides(self, mine_rows, enemy_rows, mine_side, me_y=None):
         A.set_deadline(40)
 
         def side(rows):
             try:
                 return S.resolve_side(rows, self.known, self.status.emit)
             except A.AdvisorError as e:
-                self.status.emit(f"查詢失敗：{e}")
+                self.status.emit(T("query_failed_status", e=e))
                 # 查詢失敗也至少顯示名字，標上查詢失敗（不要整張卡消失）
-                return [({**S.card_from_matches(n, []), "verified": False, "failed": True}, None, y)
-                        for n, y, _ in rows]
+                return [({**S.card_from_matches(r[0], []), "verified": False, "failed": True}, None, r[1])
+                        for r in rows]
         try:
             mine, enemy = side(mine_rows), side(enemy_rows)
         finally:
             A.set_deadline(None)
+        if me_y is not None:
+            try:
+                mine.append((self._my_card(), self.my_rating_val, me_y))
+            except Exception as e:      # 快取讀不到也不影響隊友、對手的顯示
+                self._log_event(f"自己的資訊讀取失敗：{e}")
         try:
-            geom = tuple(self.cap.client_rect_screen(self.hwnd))
+            geom = tuple(self.cap.client_rect_screen(self.hwnd)) + (self.tracker.layout.s,)
         except Exception:
             return
+        self.sides_state = [mine, enemy, geom, mine_side]   # 修改對手名字時重算、重畫
+        self._emit_sides()
+
+    def _emit_sides(self):
+        """對手提示依最新的雙方資料重算（先拿掉舊的提示），再送給畫布與主面板。"""
+        mine, enemy, geom, mine_side = self.sides_state
+        strip = lambda rows: [({k: v for k, v in c.items() if k != "hint"}, r, y) for c, r, y in rows]
+        mine, enemy = S.opponent_hints(strip(mine), strip(enemy), self.my_rating_val)
         self.sides_ready.emit(mine, enemy, geom, mine_side)
+
+    @Slot(int, str)
+    def refetch_enemy(self, idx, nick):
+        """使用者修改對手名字（開打後）：重查這個人，職業仍以隊伍欄圖示為準，更新血條旁資訊。"""
+        if not self.sides_state or not (0 <= idx < len(self.sides_state[1])):
+            return
+        self._log_event(f"手動查詢 對手第{idx + 1}位 → {nick}")
+        old, _, y = self.sides_state[1][idx]
+        A.set_deadline(20)
+        try:
+            card, rating = S.lookup(nick, self.known, self.status.emit)
+        except A.AdvisorError as e:
+            self.status.emit(T("query_nick_failed", nick=nick, e=e))
+            return
+        finally:
+            A.set_deadline(None)
+        if old.get("class_src") == "icon":
+            card = S.with_icon_class(card, old["class"])
+        self.sides_state[1][idx] = (card, rating, y)
+        self._emit_sides()
 
     def _resolve(self, candidates):
         """名字一出現就呼叫（隊友陸續進頻道會呼叫多次；查過的沿用 self.known）。
@@ -241,6 +357,9 @@ class Worker(QObject):
         A.set_deadline(30)
         try:
             mates, ratings = S.resolve_teammates(candidates, self.known, progress=self.status.emit)
+            # 職業以語音面板的圖示為準（認得出來時）；分支依近期比例
+            mates = [S.with_icon_class(m, icons.vote(self.tracker.vote.icons_for(m["nick"]), "voice"))
+                     if m.get("nick") not in (None, "?") else m for m in mates]
             if sum(1 for m in mates if m.get("verified")) == 2:
                 self.tracker.teammates_done()   # 兩位都查到 → 停止讀面板
         except A.AdvisorError as e:
@@ -267,15 +386,21 @@ class Worker(QObject):
             if len(verified) >= 2:
                 self.tracker.teammates_done()
         except A.AdvisorError as e:
-            self.status.emit(f"查詢 {nick} 失敗：{e}")
+            self.status.emit(T("query_nick_failed", nick=nick, e=e))
         finally:
             A.set_deadline(None)
 
 
 # ---------------------------------------------------------------- 畫面
 # 職業選單分兩個：先選職業、再選覺醒／繼承（單一型態職業的第二個選單停用）
-CLASS_ITEMS = [("職業未知", None)] + [(A.CLASS_NAMES[c], c) for c in sorted(A.CLASS_NAMES)]
-BRANCH_ITEMS = [("覺醒", A.AWAKENING), ("繼承", A.SUCCESSION)]
+def class_items():
+    """職業選單（依顯示語言）；啟動套用設定後才建立。"""
+    from solare import i18n
+    return [(T("class_unknown_item"), None)] + [(i18n.class_name(c), c) for c in sorted(A.CLASS_NAMES)]
+
+
+def branch_items():
+    return [(T("awakening"), A.AWAKENING), (T("succession"), A.SUCCESSION)]
 
 
 def set_combo(combo, value):
@@ -288,6 +413,7 @@ STYLE = """
 QWidget#panel { background: rgb(18, 20, 26); border: 1px solid #3a3f4b; }
 QLabel { color: #e6e6e6; font-size: 13px; }
 QLabel#verdict { font-size: 22px; font-weight: bold; padding: 2px 0; }
+QLabel#me { color: #9ad0ff; font-size: 12px; }
 QLabel#reason { color: #c8c8c8; }
 QLabel#footer { color: #8a8f99; font-size: 11px; }
 QLineEdit, QComboBox { background: #262a33; color: #e6e6e6; border: 1px solid #3a3f4b;
@@ -295,15 +421,16 @@ QLineEdit, QComboBox { background: #262a33; color: #e6e6e6; border: 1px solid #3
 QPushButton { background: #262a33; color: #e6e6e6; border: 1px solid #3a3f4b;
               border-radius: 3px; padding: 1px 6px; font-size: 12px; }
 """
-VERDICT_STYLE = {
-    "打": ("建議：打", "#4cc26b"),
-    "退出": ("⚠ 勝率偏低：建議退", "#e5534b"),
-    None: ("資料不足，自行判斷", "#9aa0a6"),
+VERDICT_STYLE = {          # "退出" 是內部值（＝有提醒），畫面只顯示提醒文字
+    "打": ("ok", "#4cc26b"),
+    "退出": (None, "#f0a020"),
+    None: ("nodata", "#9aa0a6"),
 }
 
 
 class Overlay(QWidget):
     refetch = Signal(int, str, str)   # 位置、原本的名字（OCR 讀到的）、改正後的名字
+    refetch_enemy = Signal(int, str)   # 開打後修改對手名字：第幾位、改正後的名字
 
     def __init__(self, cfg, profile):
         super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
@@ -322,9 +449,37 @@ class Overlay(QWidget):
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(panel)
-        lay = QVBoxLayout(panel)
-        lay.setContentsMargins(12, 8, 12, 8)
+        panel_lay = QVBoxLayout(panel)
+        panel_lay.setContentsMargins(12, 8, 12, 8)
 
+        # 縮小模式：只剩一行（開打後自動縮小，點「展開」恢復）
+        self.mini = QWidget()
+        mini_lay = QHBoxLayout(self.mini)
+        mini_lay.setContentsMargins(0, 0, 0, 0)
+        self.mini_text = QLabel(objectName="me")
+        expand = QPushButton(T("expand"))
+        expand.setCursor(Qt.PointingHandCursor)
+        expand.clicked.connect(lambda: self.set_compact(False))
+        mini_lay.addWidget(self.mini_text, 1)
+        mini_lay.addWidget(expand)
+        panel_lay.addWidget(self.mini)
+        self.mini.setVisible(False)
+        self.compact = False
+
+        # 完整模式
+        self.full = QWidget()
+        panel_lay.addWidget(self.full)
+        lay = QVBoxLayout(self.full)
+        lay.setContentsMargins(0, 0, 0, 0)
+
+        top = QHBoxLayout()
+        self.me_line = QLabel(objectName="me")     # 自己的資訊（分數、近 20 場、今日戰績、連勝連敗）
+        collapse = QPushButton(T("collapse"))
+        collapse.setCursor(Qt.PointingHandCursor)
+        collapse.clicked.connect(lambda: self.set_compact(True))
+        top.addWidget(self.me_line, 1)
+        top.addWidget(collapse)
+        lay.addLayout(top)
         self.verdict = QLabel(objectName="verdict")
         self.reasons = QLabel(objectName="reason")
         self.reasons.setTextFormat(Qt.RichText)
@@ -338,18 +493,21 @@ class Overlay(QWidget):
         self.blacklist = cfg.setdefault("blacklist", [])   # 存在 config.json，重開程式也保留
         for i in range(2):
             name = QLineEdit()
-            name.setFixedWidth(130)
-            name.setPlaceholderText("輸入名字按 Enter")
+            name.setMinimumWidth(170)                # 長名字（例：8～9 個中文字）也要看得到
+            name.setPlaceholderText(T("name_placeholder"))
             # 只有按 Enter 才查詢（離開輸入框不送出，避免遊戲移動鍵 WASD 誤打進來被當成名字查）
             name.returnPressed.connect(lambda i=i: self._name_edited(i))
             cls = QComboBox()                       # 第一層：職業
-            for label, code in CLASS_ITEMS:
+            for label, code in class_items():
                 cls.addItem(label, code)
             cls.setMaxVisibleItems(16)
+            cls.setSizeAdjustPolicy(QComboBox.AdjustToContents)   # 寬度跟著最長的職業名稱，不會被截斷
             br = QComboBox()                        # 第二層：覺醒／繼承
-            for label, code in BRANCH_ITEMS:
+            for label, code in branch_items():
                 br.addItem(label, code)
             br.setEnabled(False)
+            br.setSizeAdjustPolicy(QComboBox.AdjustToContents)
+            br.setMinimumWidth(78)                  # 「覺醒」「繼承」兩個字加下拉箭頭
             cls.currentIndexChanged.connect(lambda _, i=i: self._class_edited(i))
             br.currentIndexChanged.connect(lambda _, i=i: self._class_edited(i))
             info = QLabel()
@@ -359,8 +517,8 @@ class Overlay(QWidget):
             grid.addWidget(br, i, 2)
             grid.addWidget(grab, i, 3)
             grid.addWidget(info, i, 4)
-            black = QPushButton("標雷")             # 黑名單：標記過的人再當隊友就直接建議退
-            black.setFixedWidth(56)
+            black = QPushButton(T("mark"))             # 黑名單：標記過的人再當隊友就提醒
+            black.setMinimumWidth(72)
             black.setCursor(Qt.PointingHandCursor)
             black.clicked.connect(lambda _=False, i=i: self._toggle_black(i))
             grid.addWidget(black, i, 5)
@@ -368,13 +526,33 @@ class Overlay(QWidget):
             self.rows.append((name, cls, br, grab, info))
         lay.addLayout(grid)
 
+        # 開打後：對手（名字讀錯可以改）
+        self.enemy_header = QLabel(T("enemies_header"), objectName="reason")
+        self.enemy_header.setVisible(False)
+        lay.addWidget(self.enemy_header)
+        egrid = QGridLayout()
+        self.enemy_rows = []
+        for i in range(3):
+            name = QLineEdit()
+            name.setMinimumWidth(170)
+            name.returnPressed.connect(lambda i=i: self._enemy_edited(i))
+            info = QLabel()
+            egrid.addWidget(name, i, 0)
+            egrid.addWidget(info, i, 1)
+            name.setVisible(False)
+            info.setVisible(False)
+            self.enemy_rows.append((name, info))
+        egrid.setColumnStretch(1, 1)
+        lay.addLayout(egrid)
+        self.enemies = []
+
         foot = QHBoxLayout()
         self.status = QLabel(objectName="footer")
         foot.addWidget(self.status, 1)
-        foot.addWidget(QLabel("資料來源：Down Attack", objectName="footer"))
+        foot.addWidget(QLabel(T("source"), objectName="footer"))
         lay.addLayout(foot)
 
-        self.hide_timer = QTimer(self, singleShot=True, timeout=lambda: self.set_shown(False))
+        self.hide_timer = QTimer(self, singleShot=True, timeout=lambda: self.set_compact(True))
         self.shown = False
         self._drag = None
         self.setMinimumWidth(460)
@@ -399,17 +577,19 @@ class Overlay(QWidget):
         if self._drag is not None:
             self._drag = None
             self.cfg["pos"] = [self.x(), self.y()]
-            save_config(self.cfg)
+            save_config(self.cfg, ["pos"])
 
     # --- 事件
     @Slot()
     def on_waiting(self):
         self.hide_timer.stop()
+        self._clear_enemies()
+        self.set_compact(False)          # 進場等待：完整主面板
         self._finish_entry("退")  # 上一場若沒開打就離場，視為退出（保險；正常在 on_left 已寫）
         self.deciding = True
         self.mates, self.ratings, self.err = [], [], ""
         self.manual_class = {}
-        self.verdict.setText("進場：讀取隊友中…")
+        self.verdict.setText(T("entering"))
         self.verdict.setStyleSheet("color: #9aa0a6;")
         self.reasons.setText("")
         for name, cls, br, grab, info in self.rows:
@@ -424,6 +604,10 @@ class Overlay(QWidget):
         self.set_shown(True)
 
     @Slot(str)
+    @Slot(dict)
+    def on_me(self, d):
+        self.me_line.setText(me_text(d, self.cfg.get("my_rating")))
+
     def on_status(self, msg):
         self.status.setText(msg)
 
@@ -437,7 +621,7 @@ class Overlay(QWidget):
     def on_my_rating(self, r):
         """存進 config.json，重開程式也保留。"""
         self.cfg["my_rating"] = r
-        save_config(self.cfg)
+        save_config(self.cfg, ["my_rating"])
         self.recompute()
 
     @Slot(list, list, str)
@@ -453,14 +637,14 @@ class Overlay(QWidget):
                 mates[k] = {**m, "class": c[0] if c else None, "branch": c[1] if c else None,
                             "class_manual": True}
         self.mates, self.ratings, self.err = mates, ratings, err
-        self.status.setText(err or "完成")
+        self.status.setText(err or T("done"))
         self.recompute()
 
     @Slot(int, dict, object)
     def on_mate_updated(self, idx, t, rating):
         self._ensure_mates()
         self.mates[idx], self.ratings[idx] = t, rating
-        self.status.setText(f"已更新 {t['nick']}" if t.get("verified") else f"查無此人：{t['nick']}")
+        self.status.setText(T("updated", nick=t["nick"]) if t.get("verified") else T("not_found_nick", nick=t["nick"]))
         self.recompute()
 
     @Slot()
@@ -471,6 +655,8 @@ class Overlay(QWidget):
     @Slot()
     def on_left(self):
         self._finish_entry("退")
+        self._clear_enemies()
+        self.set_compact(False)          # 下次顯示時是完整主面板
         self.set_shown(False)
 
     def set_shown(self, visible):
@@ -492,18 +678,80 @@ class Overlay(QWidget):
             self.mates.append(dict(S.PLACEHOLDER))
             self.ratings.append(None)
 
+    @Slot(list, list, tuple, str)
+    def on_sides(self, mine, enemy, geom, mine_side):
+        """開打後雙方資料（偵測執行緒送來）：對手列在主面板，名字讀錯可以改。
+        主面板開打後縮成一行（不擋畫面），點「展開」就能改名。"""
+        self.enemies = enemy
+        self.enemy_header.setVisible(True)
+        self._update_mini()
+        for k, (name, info) in enumerate(self.enemy_rows):
+            if k >= len(enemy):
+                name.setVisible(False)
+                info.setVisible(False)
+                continue
+            card, r, _ = enemy[k]
+            if not name.hasFocus():
+                name.setText(card["nick"])
+            info.setText("  ".join(t for t, _, _ in card_segments(card, r) if t.strip() != card["nick"]))
+            name.setVisible(True)
+            info.setVisible(True)
+        self.layout().activate()
+        self.resize(self.sizeHint())
+
+    def set_compact(self, compact):
+        """縮成一行／展開成完整主面板（只切換內部元件，不動視窗本身的顯示，避免和偵測執行緒死結）。"""
+        if compact and not self.compact:
+            self._full_width = self.width()           # 縮小後維持原本的寬度，只變矮（位置、大小不會差太多，好找）
+        self.compact = compact
+        self.setMinimumWidth(max(460, getattr(self, "_full_width", 460)) if compact else 460)
+        self.full.setVisible(not compact)
+        self.mini.setVisible(compact)
+        self._update_mini()
+        self.layout().activate()
+        self.resize(self.sizeHint())
+
+    def _update_mini(self):
+        """縮小時那一行：開打後顯示對手人數與查不到的人；等待時顯示提醒。"""
+        if self.enemies:
+            bad = sum(1 for c, _, _ in self.enemies if not c.get("verified"))
+            text = T("mini_enemies", n=len(self.enemies))
+            if bad:
+                text += "　" + T("mini_unverified", n=bad)
+        else:
+            text = self.verdict.text().replace("\n", "　")
+        self.mini_text.setText(text)
+
+    def _clear_enemies(self):
+        self.enemies = []
+        self.enemy_header.setVisible(False)
+        for name, info in self.enemy_rows:
+            name.clear()
+            info.clear()
+            name.setVisible(False)
+            info.setVisible(False)
+        self.layout().activate()
+        self.resize(self.sizeHint())
+
+    def _enemy_edited(self, i):
+        nick = self.enemy_rows[i][0].text().strip()
+        if nick and i < len(self.enemies) and nick != self.enemies[i][0]["nick"]:
+            self.status.setText(T("requery", nick=nick))
+            self.refetch_enemy.emit(i, nick)
+        self.return_focus_to_game()
+
     def _name_edited(self, i):
         nick = self.rows[i][0].text().strip()
         self._ensure_mates()
         if nick and nick != self.mates[i]["nick"]:
-            self.status.setText(f"重新查詢 {nick}…")
+            self.status.setText(T("requery", nick=nick))
             self.refetch.emit(i, self.mates[i]["nick"], nick)
         self.return_focus_to_game()
 
     def return_focus_to_game(self):
         """按下 Enter 後把鍵盤焦點還給遊戲，之後的移動鍵不會再打進輸入框。"""
-        self.rows[0][0].clearFocus()
-        self.rows[1][0].clearFocus()
+        for w in [r[0] for r in self.rows] + [r[0] for r in self.enemy_rows]:
+            w.clearFocus()
         try:
             from solare import capture
             h = capture.find_bdo_window()
@@ -513,21 +761,25 @@ class Overlay(QWidget):
             pass
 
     def _toggle_black(self, i):
-        """標雷／取消雷：加入或移出黑名單，立即重算。"""
+        """標記／取消標記：加入或移出黑名單，立即重算。"""
         self._ensure_mates()
         nick = self.mates[i]["nick"]
         if not nick or nick == "?":
-            self.status.setText("這一列還沒有名字，無法標記")
+            self.status.setText(T("no_name_to_mark"))
             return
+        # 先合併檔案裡的黑名單（程式執行中手動編輯 config.json 加的人也要保留）
+        for b in load_config().get("blacklist", []):
+            if b not in self.blacklist:
+                self.blacklist.append(b)
         hit = [b for b in self.blacklist if S.is_blacklisted(nick, [b])]
         if hit:
             for b in hit:
                 self.blacklist.remove(b)
-            self.status.setText(f"已從黑名單移除：{nick}")
+            self.status.setText(T("unmarked", nick=nick))
         else:
             self.blacklist.append(nick)
-            self.status.setText(f"已加入黑名單：{nick}")
-        save_config(self.cfg)
+            self.status.setText(T("marked_msg", nick=nick))
+        save_config(self.cfg, ["blacklist"])
         self.recompute()
 
     def _class_edited(self, i):
@@ -552,20 +804,24 @@ class Overlay(QWidget):
         if not self.mates:
             return
         if all(not m.get("verified") and m["class"] is None for m in self.mates):
-            verdict, log = None, ["兩位隊友都查不到資料"]
+            verdict, log = None, [T("both_unknown")]
         else:
             # 自己的分數：遊戲內索拉雷面板讀到的值優先，沒有才用個人檔案存的（不另外查 API）
             verdict, log = S.evaluate(self.profile, self.cfg.get("my_rating"), self.mates, self.ratings,
                                       self.blacklist)
         text, color = VERDICT_STYLE[verdict]
+        if text is not None:
+            text = T(text)
+        else:
+            text = "\n".join("⚠ " + h for h in S.headlines(verdict, log))
         if verdict is not None and any(m["nick"] == "?" for m in self.mates):
-            text = "（暫定）" + text            # 先依已出現的隊友判斷，第二位出現後會更新
-            log = log + ["等待另一位隊友出現…"]
+            text = T("provisional") + text            # 先依已出現的隊友判斷，第二位出現後會更新
+            log = log + [T("wait_second")]
         self.verdict.setText(text)
         self.verdict.setStyleSheet(f"color: {color};")
         lines = [html.escape(x) for x in log]
         if self.err:                          # 查詢失敗要看得到，不然只會看到「查無此人」
-            lines.insert(0, f"<span style='color:#e5534b'><b>⚠ 查詢失敗：{html.escape(self.err)}</b></span>")
+            lines.insert(0, f"<span style='color:#e5534b'><b>{html.escape(T('query_failed', e=self.err))}</b></span>")
         self.reasons.setText("<br>".join(lines))
 
         for (name, cls, br, grab, info), m, r in zip(self.rows, self.mates, self.ratings):
@@ -583,20 +839,22 @@ class Overlay(QWidget):
             badge, color = grab_badge(m)
             grab.setText(badge)
             grab.setStyleSheet(f"color: {color}; font-weight: bold;")
-            parts = [f"{r}分" if r is not None else "分數?"]
+            parts = [T("rating_pts", r=r) if r is not None else T("rating_unknown")]
             if m.get("share") is not None and not m.get("class_manual"):
-                parts.append(f"常用{m['share']:.0%}")
+                parts.append(T("usage", p=f"{m['share']:.0%}"))
             if m.get("class_wr") is not None and not m.get("class_manual"):
-                parts.append(f"該職 {m['class_wr']:.0%}({m['class_n']}場)")
+                parts.append(T("class_wr", p=f"{m['class_wr']:.0%}", n=m["class_n"]))
             if m["recent_wr"] is not None:
-                parts.append(f"近{m['recent_n']}場 {m['recent_wr']:.0%}")
+                parts.append(T("recent_wr", n=m["recent_n"], p=f"{m['recent_wr']:.0%}"))
             if not m.get("verified"):
-                parts.append("查無此人(可改名)")
+                parts.append(T("not_found_edit"))
             info.setText("  ".join(parts))
-        for k, btn in enumerate(self.black_btns):   # 黑名單按鈕：已標記的顯示紅色「取消雷」
+        for k, btn in enumerate(self.black_btns):   # 黑名單按鈕：已標記的顯示紅色「取消標記」
             black = k < len(self.mates) and S.is_blacklisted(self.mates[k]["nick"], self.blacklist)
-            btn.setText("取消雷" if black else "標雷")
+            btn.setText(T("unmark") if black else T("mark"))
             btn.setStyleSheet("color:#ffffff; background:#b8322c;" if black else "")
+        if self.compact:
+            self._update_mini()
         # 原因行數會變，先讓版面重算再縮放，否則文字會疊在一起
         for w in (self.reasons, *[r[4] for r in self.rows]):
             w.updateGeometry()
@@ -616,11 +874,13 @@ class Overlay(QWidget):
 def grab_badge(card):
     """抓技標示：GRAB 表是整數時顯示招數，只有 True/False 時顯示有無。"""
     if card["class"] is None:
-        return "職業?", "#9aa0a6"
+        return T("class_q"), "#9aa0a6"
+    if not A.grab_known(card["class"], card["branch"]):
+        return T("grab_q"), "#9aa0a6"            # 職業知道但分支未知，兩個分支抓技不同
     n = A.grab_count(card["class"], card["branch"])
     if not n:
-        return "無抓", "#e5534b"
-    return f"抓×{n}", "#4cc26b"
+        return T("grab_none"), "#e5534b"
+    return T("grab_n", n=n), "#4cc26b"
 
 
 WHITE, GREY, RED = "#f2f2f2", "#b8bcc4", "#ff6b63"
@@ -629,24 +889,47 @@ WHITE, GREY, RED = "#f2f2f2", "#b8bcc4", "#ff6b63"
 def card_segments(card, rating, black=False):
     """血條旁一行的文字片段 [(文字, 顏色, 粗體)]：分數、職業(常用比例)、抓技數、該職業近期勝率。
     black：黑名單裡的人，最前面標紅色「雷」。"""
-    cls = A.class_label(card["class"], card["branch"]) if card["class"] is not None else "職業?"
+    cls = A.class_label(card["class"], card["branch"]) if card["class"] is not None else T("class_q")
     badge, color = grab_badge(card)
-    seg = [("雷 ", RED, True)] if black else []
+    seg = [(T("marked") + " ", RED, True)] if black else []
+    if card.get("me"):
+        seg.append((T("me") + " ", "#4cc26b", True))
     if not card.get("verified"):   # 名字遊戲隊伍欄就有；只有查不到時才顯示，方便看出是哪個名字出問題
         seg.append((card["nick"] + " ", GREY, False))
-    seg.append((f"{rating}" if rating is not None else "分數?", WHITE, True))
+    seg.append((f"{rating}" if rating is not None else T("rating_unknown"), WHITE, True))
     seg.append(("  " + cls, WHITE, False))
     if card.get("share") is not None and card["share"] < 1:
         seg.append((f"{card['share']:.0%}", GREY, False))
     if card["class"] is not None:          # 職業未知時抓技也未知，不重複顯示「職業?」
         seg.append(("  " + badge, color, True))
     if card.get("class_wr") is not None:
-        seg.append((f"  該職{card['class_wr']:.0%}({card['class_n']})", WHITE, False))
+        seg.append(("  " + T("class_wr_short", p=f"{card['class_wr']:.0%}", n=card["class_n"]), WHITE, False))
     elif card.get("failed"):
-        seg.append(("  查詢失敗", RED, False))
+        seg.append(("  " + T("failed"), RED, False))
     elif not card.get("verified"):
-        seg.append(("  查無紀錄", GREY, False))
+        seg.append(("  " + T("not_found"), GREY, False))
+    if card.get("hint"):                   # 對手提示（比你高／低很多）、我方「注意保護」
+        text, color = card["hint"]
+        seg.append(("  " + text, color, True))
     return seg
+
+
+def me_text(d, rating=None):
+    """主面板最上面一行：我 名字 職業 分數｜近 20 場｜今日｜連勝連敗。"""
+    parts = [T("me") + " " + d["nick"]]
+    if d.get("class"):
+        parts[0] += " " + A.class_label(*d["class"])
+    r = rating or d.get("rating")
+    if r:
+        parts[0] += " " + T("me_rating", r=r)
+    if d["recent_n"]:
+        w, n = d["recent_w"], d["recent_n"]
+        parts.append(T("me_recent", n=n, p=f"{w / n:.0%}", w=w, l=n - w))
+    parts.append(T("me_today", n=d["today_n"], w=d["today_w"], pts=f"{d['today_pts']:+d}") if d["today_n"]
+                 else T("me_today_none"))
+    if abs(d["streak"]) >= 2:
+        parts.append(T("me_win_streak" if d["streak"] > 0 else "me_lose_streak", n=abs(d["streak"])))
+    return T("sep").join(parts)
 
 
 class GameCanvas(QWidget):
@@ -659,9 +942,8 @@ class GameCanvas(QWidget):
     STRIP_H = 0.030                        # 底條高度（相對遊戲畫面高）
     STRIP_ALPHA = 150                      # 底條透明度（0 透明～255 不透明）
 
-    @classmethod
-    def snap(cls, yc):
-        best = min(cls.SLOTS, key=lambda s: abs(s - yc))
+    def snap(self, yc):
+        best = min(self.SLOTS, key=lambda s: abs(s - yc))
         return best if abs(best - yc) < 0.025 else yc
 
     def __init__(self):
@@ -678,10 +960,19 @@ class GameCanvas(QWidget):
         apply_capture_exclusion(self)
 
     def show_teams(self, left_cards, right_cards, geom):
-        """geom = 遊戲畫面 (x, y, w, h) 實體像素；cards = [(資料, 分數, y比例)]。
+        """geom = 遊戲畫面 (x, y, w, h[, 介面縮放比例]) 實體像素；cards = [(資料, 分數, y比例)]。
+        位置、字級依畫面大小與介面縮放比例（solare.layout）。
         注意：畫布在程式啟動時顯示一次後就不再 show()/hide()（會和偵測執行緒死結，實際發生過），
         要出現或消失都只改內容再 update()（非同步重畫）。"""
-        gx, gy, cw, ch = geom
+        from solare import layout as L
+        gx, gy, cw, ch = geom[:4]
+        s = geom[4] if len(geom) > 4 else 1.0
+        lay = L.Layout(cw, ch, s)
+        self.SLOTS = lay.slots
+        self.EDGE_LEFT = L.CANVAS_EDGE_L * s / cw
+        self.EDGE_RIGHT = 1 - L.CANVAS_EDGE_R * s / cw
+        self.FONT = L.CANVAS_FONT * s / ch
+        self.STRIP_H = L.CANVAS_STRIP * s / ch
         dpr = (QApplication.screenAt(QPoint(int(gx), int(gy))) or QApplication.primaryScreen()).devicePixelRatio()
         rect = (int(gx / dpr), int(gy / dpr), int(cw / dpr), int(ch / dpr))
         if self.geometry().getRect() != rect:          # 遊戲視窗沒移動就不動視窗
@@ -748,16 +1039,16 @@ class GameCanvas(QWidget):
 
 def summary_text(s):
     """每場結束的查詢次數通知。"""
-    parts = [f"本場查詢 Down Attack {s['requests']} 次"]
+    parts = [T("sum_requests", n=s["requests"])]
     if s["throttled"]:
-        parts.append(f"（其中 {s['throttled']} 次被限速重試）")
+        parts.append(T("sum_throttled", n=s["throttled"]))
     left = []
     if s["minute_remaining"] is not None:
-        left.append(f"本分鐘剩 {s['minute_remaining']}")
+        left.append(T("sum_minute", n=s["minute_remaining"]))
     if s["daily_remaining"] is not None:
-        left.append(f"今日剩 {s['daily_remaining']}")
+        left.append(T("sum_daily", n=s["daily_remaining"]))
     if left:
-        parts.append("\n" + "、".join(left) + " 次")
+        parts.append("\n" + "、".join(left) + T("sum_unit"))
     return "".join(parts)
 
 
@@ -770,7 +1061,7 @@ class TrayNotifier(QObject):
 
     @Slot(dict)
     def on_summary(self, s):
-        self.tray.showMessage("索拉雷 Overlay：本場結束", summary_text(s), QSystemTrayIcon.Information, 8000)
+        self.tray.showMessage(T("tray_match_end"), summary_text(s), QSystemTrayIcon.Information, 8000)
 
 
 def make_tray(app, overlay, canvas):
@@ -782,11 +1073,11 @@ def make_tray(app, overlay, canvas):
     p.drawEllipse(4, 4, 24, 24)
     p.end()
     tray = QSystemTrayIcon(QIcon(pm), app)
-    tray.setToolTip("索拉雷 Overlay（監看中）")
+    tray.setToolTip(T("tray_tip"))
     menu = QMenu()
-    menu.addAction(QAction("顯示／隱藏", menu, triggered=lambda: overlay.set_shown(not overlay.shown)))
-    menu.addAction(QAction("清除畫布（血條旁資訊）", menu, triggered=canvas.clear))
-    menu.addAction(QAction("結束", menu, triggered=app.quit))
+    menu.addAction(QAction(T("tray_toggle"), menu, triggered=lambda: overlay.set_shown(not overlay.shown)))
+    menu.addAction(QAction(T("tray_clear"), menu, triggered=canvas.clear))
+    menu.addAction(QAction(T("tray_quit"), menu, triggered=app.quit))
     tray.setContextMenu(menu)
     tray.show()
     return tray
@@ -819,19 +1110,34 @@ def install_console_quit(app):
                 bridge.request.emit()
                 return
     threading.Thread(target=watch, daemon=True).start()
-    print("索拉雷 Overlay 監看中…  結束：按 Ctrl+C，或輸入 q 再按 Enter", flush=True)
+    print(f"索拉雷 Overlay 監看中（伺服器 {A.REGION}）…  結束：按 Ctrl+C，或輸入 q 再按 Enter", flush=True)
 
 
 def main():
+    ap = argparse.ArgumentParser(description="索拉雷 Overlay（資料來源：Down Attack）")
+    ap.add_argument("nick", nargs="?", help="你的家族名（第一次需要，之後記在 config.json）")
+    ap.add_argument("--region", help=f"伺服器：{'/'.join(A.REGIONS)}（指定一次後記在 config.json，預設 TW）")
+    a = ap.parse_args()
     cfg = load_config()
-    if len(sys.argv) > 1:
-        cfg["my_nick"] = sys.argv[1]
-        save_config(cfg)
+    try:
+        region = A.set_region(a.region or cfg.get("region"))
+    except A.AdvisorError as e:
+        sys.exit(str(e))
+    if a.nick or a.region:
+        if a.nick:
+            cfg["my_nick"] = a.nick
+        cfg["region"] = region
+        save_config(cfg, [k for k in ("my_nick", "region") if k in cfg])
     nick = cfg.get("my_nick")
+    full = A.with_defaults(load_config())   # 補上預設設定欄位，打開 config.json 就知道能調什麼（說明在 config_說明.txt）
+    if full != load_config():
+        A.write_json(CONFIG_PATH, full, indent=1)
+    for w in A.apply_settings(cfg):      # 門檻、提醒開關、顯示語言；填錯的欄位提示後用預設值
+        print("[設定]", w, flush=True)
     global EXCLUDE_FROM_CAPTURE
     EXCLUDE_FROM_CAPTURE = not cfg.get("show_in_screenshot", False)
     if not nick:
-        sys.exit("第一次使用請指定角色名稱：python app.py <你的角色名稱>")
+        sys.exit("第一次使用請指定家族名稱：python app.py <你的家族名稱> [--region NA]")
 
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
@@ -843,10 +1149,11 @@ def main():
 
     overlay = Overlay(cfg, profile)
     thread = QThread()
-    worker = Worker(nick, profile)
+    worker = Worker(nick, profile, cfg.get("my_rating"))
     worker.moveToThread(thread)
     thread.started.connect(worker.start)
     worker.status.connect(overlay.on_status)
+    worker.me_summary.connect(overlay.on_me)
     worker.waiting.connect(overlay.on_waiting)
     worker.mates_ready.connect(overlay.on_mates)
     worker.my_rating.connect(overlay.on_my_rating)
@@ -859,6 +1166,8 @@ def main():
     # 注意：偵測執行緒的訊號一律接到主執行緒物件的 slot（不可接一般函式／lambda，
     # 否則會在偵測執行緒裡操作視窗而卡死）
     worker.sides_ready.connect(canvas.on_sides)
+    worker.sides_ready.connect(overlay.on_sides)        # 對手列在主面板，可修改名字
+    overlay.refetch_enemy.connect(worker.refetch_enemy)
     worker.left.connect(canvas.clear)
     worker.waiting.connect(canvas.clear)
     worker.game_focus.connect(canvas.set_game_focus)
@@ -867,7 +1176,7 @@ def main():
     notifier = TrayNotifier(tray)           # 主執行緒物件：每場結束的通知
     worker.match_summary.connect(notifier.on_summary)
     if not A.api_key():
-        tray.showMessage("索拉雷 Overlay", "找不到 API key（DA_API_KEY），將無法查詢隊友與對手資料",
+        tray.showMessage("Solare Overlay", T("tray_no_key"),
                          QSystemTrayIcon.Warning, 10000)
     install_console_quit(app)
     # Qt 的 show() 只在這裡、偵測執行緒啟動前呼叫一次；之後主面板用 ShowWindowAsync 切換、

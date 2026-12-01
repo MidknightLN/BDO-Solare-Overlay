@@ -5,14 +5,14 @@ Solare Advisor — 索拉雷進場判斷工具
 
 用法：
   # 1) 建立個人檔案（抓最近 200 場，算出個人化的隊友職業相性、0 抓影響）
-  python -m solare.advisor profile 你的角色名 --ref 參考玩家A --ref 參考玩家B
+  python -m solare.advisor profile 你的家族名 --ref 參考玩家A --ref 參考玩家B
 
   # 只用 1350 分以上的場次、抓整季（目前分數抓不到時用 --current-rating 指定）
-  python -m solare.advisor profile 你的角色名 --games 600 --min-rating 1350 --current-rating 1526
+  python -m solare.advisor profile 你的家族名 --games 600 --min-rating 1350 --current-rating 1526
 
   # 2) 進場後判斷要不要打（隊友職業會用他最近一場自動判斷，也可以手動指定）
-  python -m solare.advisor check 你的角色名 隊友A 隊友B
-  python -m solare.advisor check 你的角色名 隊友A:26:1 隊友B:31:1   # 名稱:職業代碼:分支(1覺醒/2繼承)
+  python -m solare.advisor check 你的家族名 隊友A 隊友B
+  python -m solare.advisor check 你的家族名 隊友A:26:1 隊友B:31:1   # 名稱:職業代碼:分支(1覺醒/2繼承)
 
 環境變數：
   DA_API_KEY   你的 API key（不要寫死在程式裡）
@@ -31,13 +31,62 @@ from collections import defaultdict, deque
 
 BASE = "https://down-attack.com/api/v1/public/solare"
 USER_AGENT = "BDO-Solare-Overlay/0.1"
+# Down Attack 支援的伺服器（2026-12-01 由 API 錯誤訊息確認）；目前用哪個由 set_region() 設定
+REGIONS = ("TW", "NA", "EU", "KR", "JP", "SA", "ASIA", "RU", "TR")
 REGION = "TW"
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+CONFIG_PATH = os.path.join(ROOT, "config.json")
 # 快取放專案根目錄的 cache/（本模組在 solare/ 底下）
-CACHE_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "cache")
+CACHE_DIR = os.path.join(ROOT, "cache")
 
 
 class AdvisorError(RuntimeError):
     """給 GUI 接的錯誤；CLI 會印出訊息後結束。"""
+
+
+def set_region(region):
+    """切換伺服器（不分大小寫）；不支援的代碼丟 AdvisorError。"""
+    global REGION
+    r = (region or "TW").upper()
+    if r not in REGIONS:
+        raise AdvisorError(f"不支援的伺服器：{region}（可用：{', '.join(REGIONS)}）")
+    REGION = r
+    return r
+
+
+def read_config():
+    """讀 config.json（沒有或格式錯誤時回傳空 dict）。"""
+    try:
+        with open(CONFIG_PATH, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def config_region():
+    """config.json 裡設定的伺服器，沒設定就是 TW。"""
+    return read_config().get("region") or "TW"
+
+
+def write_json(path, obj, **kw):
+    """先寫暫存檔再取代：寫到一半被強制關閉也不會留下壞檔。"""
+    if os.path.dirname(path):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(obj, f, ensure_ascii=False, **kw)
+    os.replace(tmp, path)
+
+
+def cache_path(kind, nick, legacy=None):
+    """cache/<kind>_<伺服器>_<名字>.json。不同伺服器可能有同名的家族，所以檔名帶伺服器代碼。
+    舊版只有台服、檔名沒有伺服器代碼（legacy）：台服第一次用到時直接改名沿用，不重抓。"""
+    safe = "".join(ch if ch.isalnum() else "_" for ch in nick)
+    path = os.path.join(CACHE_DIR, f"{kind}_{REGION}_{safe}.json")
+    old = os.path.join(CACHE_DIR, legacy or f"{kind}_{safe}.json")
+    if REGION == "TW" and not os.path.exists(path) and os.path.exists(old):
+        os.replace(old, path)
+    return path
 
 # ---------------------------------------------------------------- 職業資料
 AWAKENING, SUCCESSION = 1, 2
@@ -78,28 +127,109 @@ def grab_count(class_type, branch):
     return a if branch == AWAKENING else s
 
 
+def grab_known(class_type, branch):
+    """抓技能不能確定：職業已知，且分支已知或兩個分支抓技一樣（例如單一型態職業）。"""
+    if class_type is None:
+        return False
+    a, s = GRAB.get(class_type, (0, 0))
+    return a == s or branch in (AWAKENING, SUCCESSION)
+
+
 def class_label(class_type, branch):
-    name = CLASS_NAMES.get(class_type, f"代碼{class_type}")
+    """職業名＋分支，依顯示語言（i18n.LANG）：羽士(覺)／Woosa (Awk)。單一型態職業不加分支。"""
+    from solare import i18n
+    name = i18n.class_name(class_type)
     if class_type in SINGLE_FORM:
         return name
-    return f"{name}({'覺' if branch == AWAKENING else '繼'})"
+    short = i18n.BRANCH_SHORT[i18n.LANG].get(branch, "?")
+    return f"{name} ({short})" if i18n.LANG == "en" else f"{name}({short})"
 
 
 # ---------------------------------------------------------------- 規則參數
 RULES = {
     "rating_gap_hard": 150,     # 隊友比你低這麼多分 → 直接退（2026-12-01 回測 298 場：新增 18 場勝率 22%，不設分數下限）
-    "zero_grab_hard": True,     # 我方 0 抓 → 直接退（前後半季驗證都成立）
+    "zero_grab_remind": -0.05,  # 你自己的「0 抓影響」≤ 此值才提醒 0 抓（每個人不同：有人 0 抓陣容反而不吃虧）
     "recent_n": 20,             # 近期勝率看幾場
     "recent_low": 0.40,         # 近期勝率低於此 → -1
     "recent_min_games": 10,     # 近期場數不足就不判斷
+    "opp_gap": 150,             # 對手比你高／低這麼多分 → 開打後在他的血條旁提示
+    "class_score": False,       # 職業相性是否計分。樣本外回測（2026-12-01）預測不了勝負，只當參考資訊顯示
     "class_good": 0.08,         # 調整後勝率差 ≥ +8% → 加分職業
     "class_bad": -0.08,         # 調整後勝率差 ≤ -8% → 扣分職業
     "shrink_k": 10,             # 個人資料要多少場才算可信（越大越保守）
     "class_min_games": 8,       # 自己＋參考玩家合計至少幾場，才拿職業相性來加減分
-    "zero_grab_strong": -0.10,  # 0 抓影響 ≤ -10% → 扣 2 分
-    "zero_grab_weak": -0.05,    # 0 抓影響 ≤ -5% → 扣 1 分
-    "leave_at": -2,             # 總分 ≤ 此值 → 建議退出
+    "leave_at": -2,             # 總分 ≤ 此值 → 提醒「當前隊友相性不佳」
 }
+
+# 其他語言的遊戲畫面關鍵字（config.json 的 "keywords"，加在內建繁中關鍵字之後）
+KEYWORDS = {"waiting": [], "voice_panel": [], "solare_panel": []}
+
+# 各種提醒的開關（config.json 的 "hints"）
+HINTS = {
+    "blacklist": True,      # 黑名單隊友
+    "rating_gap": True,     # 隊友分數落差
+    "zero_grab": True,      # 我方 0 抓
+    "recent_wr": True,      # 隊友近期勝率偏低
+    "opp_high": True,       # 開打後：對手比你高很多（含「注意保護」）
+    "opp_low": True,        # 開打後：對手比你低很多（可優先針對）
+}
+
+
+RULE_KEYS = ("rating_gap_hard", "opp_gap", "zero_grab_remind", "recent_low", "class_score")
+
+
+def with_defaults(cfg):
+    """補上預設的設定欄位（說明在 config_說明.txt），不改變已設定的值；舊版留下的「_」說明欄位會移除。"""
+    cfg = {k: v for k, v in cfg.items() if not k.startswith("_")}
+    cfg.setdefault("region", "TW")
+    cfg.setdefault("hint_language", "zh-TW")
+    hints = {k: v for k, v in (cfg.get("hints") or {}).items() if not k.startswith("_")}
+    rules = {k: v for k, v in (cfg.get("rules") or {}).items() if not k.startswith("_")}
+    cfg["hints"] = {**{k: HINTS[k] for k in HINTS}, **hints}
+    cfg["rules"] = {**{k: RULES[k] for k in RULE_KEYS}, **rules}
+    return cfg
+
+
+def apply_settings(cfg):
+    """套用使用者設定（config.json）：門檻 "rules"、提醒開關 "hints"、顯示語言 "hint_language"。
+    型別不對或不認得的欄位不採用，回傳提示訊息列表（呼叫端顯示給使用者）。"""
+    from solare import i18n
+    warnings = []
+    for k, v in (cfg.get("rules") or {}).items():
+        if k.startswith("_"):            # 「_」開頭是說明文字
+            continue
+        if k not in RULES:
+            warnings.append(f"rules.{k}：不認得的設定，已忽略")
+        elif isinstance(RULES[k], bool):
+            if isinstance(v, bool):
+                RULES[k] = v
+            else:
+                warnings.append(f"rules.{k}：要填 true 或 false，改用預設值 {RULES[k]}")
+        elif isinstance(v, (int, float)) and not isinstance(v, bool):
+            RULES[k] = type(RULES[k])(v) if isinstance(RULES[k], int) and float(v).is_integer() else v
+        else:
+            warnings.append(f"rules.{k}：要填數字，改用預設值 {RULES[k]}")
+    for k, v in (cfg.get("hints") or {}).items():
+        if k.startswith("_"):
+            continue
+        if k not in HINTS:
+            warnings.append(f"hints.{k}：不認得的提醒，已忽略（可用：{'、'.join(HINTS)}）")
+        elif isinstance(v, bool):
+            HINTS[k] = v
+        else:
+            warnings.append(f"hints.{k}：要填 true 或 false，維持開啟")
+    for k, v in (cfg.get("keywords") or {}).items():
+        if k not in KEYWORDS:
+            warnings.append(f"keywords.{k}：不認得（可用：{'、'.join(KEYWORDS)}）")
+        elif isinstance(v, list) and all(isinstance(x, str) for x in v):
+            KEYWORDS[k] = [x for x in v if x.strip()]
+        else:
+            warnings.append(f"keywords.{k}：要填文字列表，例如 [\"Arena of Solare\"]")
+    lang = cfg.get("hint_language", "zh-TW")
+    if lang not in i18n.LANGS:
+        warnings.append(f"hint_language：只支援 {'、'.join(i18n.LANGS)}，改用 zh-TW")
+    i18n.set_lang(lang)
+    return warnings
 
 # ---------------------------------------------------------------- API
 # 限制：60 次/分鐘、5,000 次/天。用 60 秒滑動視窗計數（留緩衝），短時間內可連發、不必每次等 1 秒。
@@ -381,15 +511,14 @@ def build_profile(nick, refs=(), total=200, min_rating=None, current_rating=None
 
 
 def save_profile(p):
-    os.makedirs(CACHE_DIR, exist_ok=True)
-    with open(os.path.join(CACHE_DIR, f"profile_{p['nick']}.json"), "w", encoding="utf-8") as f:
-        json.dump(p, f, ensure_ascii=False, indent=1)
+    write_json(cache_path("profile", p["nick"], f"profile_{p['nick']}.json"), p, indent=1)
 
 
 def load_profile(nick):
-    path = os.path.join(CACHE_DIR, f"profile_{nick}.json")
+    path = cache_path("profile", nick, f"profile_{nick}.json")
     if not os.path.exists(path):
-        raise AdvisorError(f"找不到 {nick} 的個人檔案，請先執行：python -m solare.advisor profile {nick}")
+        raise AdvisorError(f"找不到 {nick} 的個人檔案（伺服器 {REGION}），"
+                           f"請先執行：python -m solare.advisor profile {nick} --region {REGION}")
     with open(path, encoding="utf-8") as f:
         return json.load(f)
 
@@ -417,32 +546,38 @@ def teammate_from_matches(nick, recent):
 
 
 def decide(profile, my_rating, mates, mate_ratings):
-    R, score, log = RULES, 0, []
+    """回傳 ("打" 或 "退出", 原因列表)。"打"／"退出" 是內部值（＝沒有／有提醒），判斷紀錄與回測用；
+    原因是 i18n.Line（帶 tag），畫面上的提醒標題由 session.headlines() 依 tag 產生。
+    觸發的固定提醒放在列表最前面（review_decisions 依第一行分類）。各提醒可用 HINTS 關閉。"""
+    from solare.i18n import Line
+    R, score, log, hard = RULES, 0, [], []
 
     for t, r in zip(mates, mate_ratings):
-        if (my_rating is not None and r is not None
+        if (HINTS["rating_gap"] and my_rating is not None and r is not None
                 and my_rating - r >= R["rating_gap_hard"]):
-            return "退出", [f"{t['nick']} 分數 {r}，比你低 {my_rating - r:.0f}（≥ {R['rating_gap_hard']}）"]
+            hard.append(Line("gap", "rating_gap", nick=t["nick"], r=r, d=f"{my_rating - r:.0f}", g=R["rating_gap_hard"]))
     # 分數抓不到時分差規則等於沒檢查，要讓使用者知道
-    if my_rating is None:
-        log.append("你的分數未知：分差規則未檢查")
-    for t, r in zip(mates, mate_ratings):
-        if r is None:
-            log.append(f"{t['nick']} 分數未知：分差規則未檢查")
+    if HINTS["rating_gap"]:
+        if my_rating is None:
+            log.append(Line("my_rating_unknown"))
+        for t, r in zip(mates, mate_ratings):
+            if r is None:
+                log.append(Line("mate_rating_unknown", nick=t["nick"]))
 
     mc, mb = profile["my_class"]
-    grabs = has_grab(mc, mb) + sum(has_grab(t["class"], t["branch"]) for t in mates if t["class"] is not None)
-    unknown = any(t["class"] is None for t in mates)
-    if grabs == 0 and unknown:
-        # 規格：隊友職業抓不到時不套用 0 抓規則（原版會走到下方軟性扣分，可能誤判成退出）
-        log.append("隊友職業未知：0 抓規則未檢查")
-    elif grabs == 0 and R["zero_grab_hard"]:
-        return "退出", ["我方 0 抓（固定規則）"]
+    grabs = has_grab(mc, mb) + sum(has_grab(t["class"], t["branch"]) for t in mates if grab_known(t["class"], t["branch"]))
+    unknown = any(not grab_known(t["class"], t["branch"]) for t in mates)
+    if not HINTS["zero_grab"]:
+        pass
+    elif grabs == 0 and unknown:
+        log.append(Line("class_unknown"))
     elif grabs == 0:
-        z = profile["zero_grab_adj"]
-        pts = -2 if z <= R["zero_grab_strong"] else -1 if z <= R["zero_grab_weak"] else 0
-        score += pts
-        log.append(f"我方 0 抓（你的 0 抓影響 {z:+.0%}）→ {pts:+d}")
+        # 依你自己的紀錄：0 抓時勝率比平時低多少（已做樣本收斂，0 抓場次少時接近 0、不會亂提醒）
+        z = profile.get("zero_grab_adj") or 0.0
+        if z <= R["zero_grab_remind"]:
+            hard.append(Line("zero_remind", "zero_grab", z=f"{z:+.0%}"))
+        else:
+            log.append(Line("zero_quiet", z=f"{z:+.0%}"))
 
     for t in mates:
         if t["class"] is not None:
@@ -450,15 +585,23 @@ def decide(profile, my_rating, mates, mate_ratings):
             if adj and adj[1] + adj[2] >= R["class_min_games"]:
                 v = adj[0]
                 pts = 1 if v >= R["class_good"] else -1 if v <= R["class_bad"] else 0
-                if pts:
+                cls = class_label(t["class"], t["branch"])
+                if not R["class_score"]:
+                    log.append(Line("class_ref", nick=t["nick"], cls=cls, v=f"{v:+.0%}"))
+                elif pts:
                     score += pts
-                    log.append(f"{t['nick']} {class_label(t['class'], t['branch'])} 相性 {v:+.0%} → {pts:+d}")
-        if t["recent_wr"] is not None and t["recent_n"] >= R["recent_min_games"] and t["recent_wr"] < R["recent_low"]:
+                    log.append(Line("class_pts", nick=t["nick"], cls=cls, v=f"{v:+.0%}", pts=f"{pts:+d}"))
+        if (HINTS["recent_wr"] and t["recent_wr"] is not None and t["recent_n"] >= R["recent_min_games"]
+                and t["recent_wr"] < R["recent_low"]):
             score -= 1
-            log.append(f"{t['nick']} 近 {t['recent_n']} 場勝率 {t['recent_wr']:.0%} → -1")
+            log.append(Line("recent_low", nick=t["nick"], n=t["recent_n"], wr=f"{t['recent_wr']:.0%}"))
 
-    log.append(f"總分 {score}（≤ {R['leave_at']} 退出）")
-    return ("退出" if score <= R["leave_at"] else "打"), log
+    if score <= R["leave_at"]:
+        key, tag = ("total_class", "class") if R["class_score"] else ("total_recent", "recent_wr")
+        log.append(Line(key, tag, s=score, t=R["leave_at"]))
+    else:
+        log.append(Line("total", s=score))
+    return ("退出" if hard or score <= R["leave_at"] else "打"), hard + log
 
 
 # ---------------------------------------------------------------- CLI
@@ -494,19 +637,25 @@ def print_classes(p, show_all=False):
 def main():
     ap = argparse.ArgumentParser(description="索拉雷進場判斷（資料來源：Down Attack）")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    p1 = sub.add_parser("profile")
+    # 每個子指令都可加 --region；沒給就用 config.json 的設定（預設 TW）
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--region", default=None, help=f"伺服器：{'/'.join(REGIONS)}（預設讀 config.json，沒有就 TW）")
+    p1 = sub.add_parser("profile", parents=[common])
     p1.add_argument("nick")
     p1.add_argument("--ref", action="append", default=[], help="同職業參考玩家，可多個")
     p1.add_argument("--games", type=int, default=200, help="最多抓幾場，整季可設 600")
     p1.add_argument("--min-rating", type=int, default=None, help="只用開打前分數 >= 此值的場次，例如 1350")
     p1.add_argument("--current-rating", type=int, default=None, help="你目前的分數（抓不到時手動指定）")
-    p2 = sub.add_parser("check")
+    p2 = sub.add_parser("check", parents=[common])
     p2.add_argument("nick")
     p2.add_argument("mates", nargs=2)
-    p3 = sub.add_parser("classes", help="列出個人檔案裡所有隊友職業的相性（不連網）")
+    p3 = sub.add_parser("classes", parents=[common], help="列出個人檔案裡所有隊友職業的相性（不連網）")
     p3.add_argument("nick")
     p3.add_argument("--all", action="store_true", help="連樣本不足的也列出")
     a = ap.parse_args()
+    set_region(a.region or config_region())
+    for w in apply_settings(read_config()):
+        print("[設定]", w)
 
     if a.cmd == "classes":
         print_classes(load_profile(a.nick), a.all)
@@ -537,7 +686,9 @@ def main():
         my_r = prof.get("rating")
         mate_r = [fetch_rating(t["nick"]) for t in mates]
         verdict, log = decide(prof, my_r, mates, mate_r)
-        print(f"建議：{verdict}")
+        from solare.session import headlines
+        for h in headlines(verdict, log) or ["目前沒有需要特別注意的地方"]:
+            print("⚠", h)
         for line in log:
             print(" -", line)
     s = take_stats()

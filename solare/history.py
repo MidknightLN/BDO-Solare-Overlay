@@ -1,4 +1,4 @@
-"""玩家場次本機快取：只抓新的場次，舊的存在 cache/history_<名字>.json 不重抓。
+"""玩家場次本機快取：只抓新的場次，舊的存在 cache/history_<伺服器>_<名字>.json 不重抓。
 
 資料來自 /players 分頁（每頁 50 場，新到舊）。每次更新從第 1 頁開始抓，
 碰到已存過的 record_no 就停 → 平常只要 1 次請求。換季（season 不同）會清掉重抓。
@@ -13,8 +13,7 @@ PAGE = 50
 
 
 def _path(nick):
-    safe = "".join(ch if ch.isalnum() else "_" for ch in nick)
-    return os.path.join(A.CACHE_DIR, f"history_{safe}.json")
+    return A.cache_path("history", nick)
 
 
 def load(nick):
@@ -26,9 +25,18 @@ def load(nick):
 
 
 def save(cache):
-    os.makedirs(A.CACHE_DIR, exist_ok=True)
-    with open(_path(cache["nick"]), "w", encoding="utf-8") as f:
-        json.dump(cache, f, ensure_ascii=False)
+    A.write_json(_path(cache["nick"]), cache)
+
+
+def is_ranked(m):
+    """練習賽也會出現在 API（加減分固定 0）；快取照樣全存（增量同步要靠完整的 record_no），
+    但回傳給分析、相性、近期勝率時排除。"""
+    return bool(m.get("vary_rank_rating"))
+
+
+def _ranked_sorted(cache):
+    ms = sorted(cache["matches"].values(), key=lambda m: m["record_no"], reverse=True)
+    return [m for m in ms if is_ranked(m)]
 
 
 def update(nick, want=600):
@@ -52,15 +60,13 @@ def update(nick, want=600):
         if reached_old or enough or not d.get("pagination", {}).get("has_more"):
             break
     save(cache)
-    matches = sorted(cache["matches"].values(), key=lambda m: m["record_no"], reverse=True)
-    return matches, cache["rank_rating"]
+    return _ranked_sorted(cache), cache["rank_rating"]
 
 
 def cached(nick):
     """只讀本機快取、不連網 → (場次列表 新到舊, 快取時的分數)。"""
     cache = load(nick)
-    matches = sorted(cache["matches"].values(), key=lambda m: m["record_no"], reverse=True)
-    return matches, cache["rank_rating"]
+    return _ranked_sorted(cache), cache["rank_rating"]
 
 
 def latest_record(nick):

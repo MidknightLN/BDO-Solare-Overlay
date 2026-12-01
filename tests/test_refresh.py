@@ -29,3 +29,36 @@ def test_backoff_schedule():
     w = app.Worker.__new__(app.Worker)
     assert w.REFRESH_TRIES == len(w.REFRESH_BACKOFF) + 1
     assert list(w.REFRESH_BACKOFF) == sorted(w.REFRESH_BACKOFF)
+
+
+def test_my_rating_api_fallback_only_when_missing(monkeypatch):
+    # 自己的分數：面板讀到或個人檔案有就不查；兩者都沒有才查 API 一次
+    import app
+    calls = []
+    monkeypatch.setattr(A, "fetch_player", lambda nick, limit=20: calls.append(nick) or {"rank_rating": 1555})
+    w = app.Worker("me", {"rating": None})
+    got = []
+    w.my_rating.connect(got.append)
+    w._log_event = lambda text: None
+    w._fetch_my_rating_if_missing()
+    assert calls == ["me"] and w.my_rating_val == 1555 and got == [1555]
+    w2 = app.Worker("me", {"rating": 1600})
+    w2._fetch_my_rating_if_missing()
+    assert calls == ["me"]                            # 已有分數：不查
+
+
+def test_refetch_enemy_keeps_icon_class(monkeypatch):
+    # 開打後修改對手名字：重查這個人，職業仍以隊伍欄圖示為準，重新送出雙方資料（畫布與主面板更新）
+    import app
+    w = app.Worker("me", {"rating": 1600})
+    w._log_event = lambda text: None
+    old = {"nick": "敵方乙丁", "class": 26, "branch": None, "class_src": "icon", "verified": False}
+    w.sides_state = [[], [(old, None, 0.5)], (0, 0, 1920, 1080, 0.8), "left"]
+    monkeypatch.setattr(S, "lookup", lambda nick, known, progress=None: (
+        {"nick": nick, "class": 9, "branch": 2, "verified": True, "recent": [(26, 1, True), (9, 2, False)]}, 1800))
+    got = []
+    w.sides_ready.connect(lambda mine, enemy, geom, side: got.append(enemy))
+    w.refetch_enemy(0, "敵方乙")
+    card, rating, y = got[-1][0]
+    assert card["nick"] == "敵方乙" and card["class"] == 26 and card["branch"] == 1 and rating == 1800 and y == 0.5
+    assert card["hint"][0].startswith("⚠")                      # 比你高 200 → 對手提示重算

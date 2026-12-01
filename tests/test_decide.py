@@ -48,11 +48,24 @@ def test_unknown_class_skips_zero_grab():
     assert any("0 抓規則未檢查" in s for s in log)
 
 
-def test_score_leave():
-    # 女巫(覺) -1、梅花… 改用有抓的劣勢組合：女巫沒抓，所以配一位有抓但近期勝率低的
-    v, log = decide(PROFILE, 1550,
-                    [mate("A", 31, 1, wr=0.30), mate("B", 0, 1)], [1500, 1500])
-    assert v == "退出"  # 女巫相性 -1 + 近期勝率低 -1 = -2
+def test_class_adj_is_reference_only():
+    # 相性只當參考：女巫(覺) 相性 -9% 不扣分，列出時標「參考」
+    v, log = decide(PROFILE, 1550, [mate("A", 31, 1, wr=0.30), mate("B", 0, 1)], [1500, 1500])
+    assert v == "打"
+    assert any("相性" in s and "（參考）" in s for s in log)
+
+
+def test_recent_wr_both_low_reminds():
+    v, log = decide(PROFILE, 1550, [mate("A", 0, 1, wr=0.30), mate("B", 0, 1, wr=0.35)], [1500, 1500])
+    assert v == "退出" and any("近期勝率偏低" in s for s in log)
+
+
+def test_class_score_switch(monkeypatch):
+    # 開關打開時恢復計分：女巫相性 -1 + 近期勝率低 -1 = -2
+    from solare import advisor
+    monkeypatch.setitem(advisor.RULES, "class_score", True)
+    v, log = decide(PROFILE, 1550, [mate("A", 31, 1, wr=0.30), mate("B", 0, 1)], [1500, 1500])
+    assert v == "退出" and any("相性不佳" in s for s in log)
 
 
 def test_score_play_with_good_mates():
@@ -82,3 +95,22 @@ def test_raw_profile_on_verified_sample():
     ]}
     p = raw_profile([m], "QZOXStar")
     assert p["games"] == 1 and p["my_class"] == [30, 1] and "11:1" in p["class"]
+
+
+def test_all_hard_reasons_listed():
+    # 0 抓＋分差同時成立：兩條都要列出
+    v, log = decide(PROFILE, 1700, [mate("A", 31, 1), mate("B", 21, 2)], [1500, 1650])
+    assert v == "退出"
+    assert any("比你低" in s for s in log) and any("0 抓" in s for s in log)
+
+
+def test_zero_grab_personal_no_reminder_when_not_worse():
+    # 0 抓陣容對這位玩家不吃虧（0 抓影響 +5%）：不提醒，但細節要寫出來
+    prof = dict(PROFILE, zero_grab_adj=0.05)
+    v, log = decide(prof, 1550, [mate("A", 31, 1), mate("B", 21, 2)], [1520, 1480])
+    assert v == "打" and any("不提醒" in s for s in log)
+
+
+def test_zero_grab_personal_reminds_when_worse():
+    v, log = decide(PROFILE, 1550, [mate("A", 31, 1), mate("B", 21, 2)], [1520, 1480])
+    assert v == "退出" and "0 抓（提醒" in log[0]

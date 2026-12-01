@@ -14,7 +14,8 @@ def make_api(monkeypatch, tmp_path, state):
         page = allm[i:i + params["limit"]]
         return {"season": state["season"], "rank_rating": 1600,
                 "pagination": {"has_more": i + params["limit"] < len(allm)},
-                "matches": [{"record_no": r, "is_winner": True, "allies": [], "enemies": []} for r in page]}
+                "matches": [{"record_no": r, "is_winner": True, "vary_rank_rating": state.get("vary", {}).get(r, 25),
+                             "allies": [], "enemies": []} for r in page]}
     monkeypatch.setattr(A, "api_get", fake_get)
     return calls
 
@@ -37,3 +38,13 @@ def test_new_season_resets(monkeypatch, tmp_path):
     state.update(season=10, matches=[3, 2, 1])
     ms, _ = H.update("me", 600)
     assert [m["record_no"] for m in ms] == [3, 2, 1]
+
+
+def test_practice_matches_kept_in_cache_but_excluded(monkeypatch, tmp_path):
+    # 練習賽（加減分 0）：快取要留著（增量同步靠 record_no 接上），回傳給分析時排除
+    state = {"season": 9, "matches": [5, 4, 3], "vary": {4: 0}}
+    make_api(monkeypatch, tmp_path, state)
+    ms, _ = H.update("me", 600)
+    assert [m["record_no"] for m in ms] == [5, 3]
+    assert len(H.load("me")["matches"]) == 3
+    assert [m["record_no"] for m in H.cached("me")[0]] == [5, 3]
