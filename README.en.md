@@ -235,7 +235,7 @@ cd /d <project folder>
 
 #### 3-5 Settings (config.json)
 
-`config.json` lives in the project folder and is created automatically with the default settings filled in; a short description of each field is in `config_說明.txt` (Traditional Chinese) in the same folder and in the table below. You can adjust the fields below (all optional; omitted fields use the defaults):
+`config.json` lives in the project folder and is created automatically with the default settings filled in (you can also copy the example `config.example.json` to `config.json` and edit it); a short description of each field is in `config_說明.txt` (Traditional Chinese) in the same folder and in the table below. You can adjust the fields below (all optional; omitted fields use the defaults):
 
 ```json
 {
@@ -465,6 +465,7 @@ About 2 requests (your matches come from the local cache). Output:
 | `solare/icon_fingerprints.json` | Class icon fingerprints (team panel `side`, voice panel `voice`; numbers only, not images) |
 | `config.json` | Family name, server, display language, thresholds and reminder switches, main panel position, rating read from the game, blacklist (see "3-5 Settings") |
 | `config_說明.txt` | Short description of each `config.json` field (Traditional Chinese) |
+| `config.example.json` | Example settings file (defaults, no personal data) |
 | `cache/profile_<server>_<name>.json` | Profile (class compatibility, zero-grab effect) |
 | `cache/history_<server>_<name>.json` | Match cache (stored per server; old TW files without a server code are renamed and reused automatically) |
 | `cache/decisions.jsonl` | Per-match verdicts, query counts, recalculation log |

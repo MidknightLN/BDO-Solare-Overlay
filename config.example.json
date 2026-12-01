@@ -1,0 +1,22 @@
+{
+ "my_nick": "你的家族名",
+ "blacklist": [],
+ "show_in_screenshot": false,
+ "region": "TW",
+ "hint_language": "zh-TW",
+ "hints": {
+  "blacklist": true,
+  "rating_gap": true,
+  "zero_grab": true,
+  "recent_wr": true,
+  "opp_high": true,
+  "opp_low": true
+ },
+ "rules": {
+  "rating_gap_hard": 150,
+  "opp_gap": 150,
+  "zero_grab_remind": -0.05,
+  "recent_low": 0.4,
+  "class_score": false
+ }
+}

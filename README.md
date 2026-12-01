@@ -232,7 +232,7 @@ cd /d 專案資料夾
 
 #### 3-5 設定（config.json）
 
-`config.json` 在專案資料夾，程式會自動建立並補上預設設定；每個欄位的簡短說明在同資料夾的 `config_說明.txt`。可以調整下面這些欄位（都可省略，省略就用預設值）：
+`config.json` 在專案資料夾，程式會自動建立並補上預設設定（也可以把範例 `config.example.json` 複製成 `config.json` 再改）；每個欄位的簡短說明在同資料夾的 `config_說明.txt`。可以調整下面這些欄位（都可省略，省略就用預設值）：
 
 ```json
 {
@@ -458,6 +458,7 @@ API 有時要晚二、三十分鐘才出現剛打完的場次，所以查不到�
 | `solare/icon_fingerprints.json` | 職業圖示指紋（隊伍欄 `side`、語音面板 `voice`；只有數字，不是圖片） |
 | `config.json` | 家族名、伺服器、顯示語言、門檻與提醒開關、主面板位置、從遊戲讀到的分數、黑名單（見「3-5 設定」） |
 | `config_說明.txt` | `config.json` 各欄位的簡短說明 |
+| `config.example.json` | 設定檔範例（預設值，不含個人資料） |
 | `cache/profile_<伺服器>_<名字>.json` | 個人檔案（職業相性、0 抓影響） |
 | `cache/history_<伺服器>_<名字>.json` | 場次快取（不同伺服器分開存；舊版沒有伺服器代碼的台服檔案會自動改名沿用） |
 | `cache/decisions.jsonl` | 每場判斷紀錄、查詢次數、相性重算紀錄 |
