@@ -33,6 +33,7 @@ USER_AGENT = "BDO-Solare-Overlay/0.1"
 # Down Attack 支援的伺服器（2026-12-01 由 API 錯誤訊息確認）；目前用哪個由 set_region() 設定
 REGIONS = ("TW", "NA", "EU", "KR", "JP", "SA", "ASIA", "RU", "TR")
 REGION = "TW"
+from solare import i18n
 from solare import APP_DIR as ROOT   # 原始碼＝專案資料夾；exe＝exe 所在資料夾
 CONFIG_PATH = os.path.join(ROOT, "config.json")
 # 快取放專案根目錄的 cache/（本模組在 solare/ 底下）
@@ -281,7 +282,7 @@ def set_deadline(seconds):
 
 def _check_deadline(extra_wait=0.0):
     if _deadline is not None and time.time() + extra_wait > _deadline:
-        raise AdvisorError("超過時限，資料不足")
+        raise AdvisorError(i18n.t("err_deadline"))
 
 
 def _retry_after(e):
@@ -303,9 +304,9 @@ def api_get(path, params=None, key=None):
     key：指定用哪把 key（主視窗「測試連線」測還沒儲存的 key）；None＝config.json 的。"""
     key = key or api_key()
     if not key:
-        raise AdvisorError("找不到 API key：請在主視窗「設定」頁填入")
+        raise AdvisorError(i18n.t("err_no_key"))
     if _stats["daily_remaining"] is not None and _stats["daily_remaining"] < DAILY_RESERVE:
-        raise AdvisorError(f"今日查詢額度剩 {_stats['daily_remaining']} 次，暫停查詢")
+        raise AdvisorError(i18n.t("err_quota", n=_stats["daily_remaining"]))
     url = BASE + path + ("?" + urllib.parse.urlencode(params) if params else "")
     for attempt in range(5):
         with _lock:
@@ -335,8 +336,8 @@ def api_get(path, params=None, key=None):
             err.code = e.code
             raise err
         except urllib.error.URLError as e:
-            raise AdvisorError(f"連線失敗：{e.reason}")
-    raise AdvisorError("重試太多次仍失敗")
+            raise AdvisorError(i18n.t("err_conn", e=e.reason))
+    raise AdvisorError(i18n.t("err_retries"))
 
 
 def fetch_matches(nick, total=200):
@@ -537,8 +538,7 @@ def save_profile(p):
 def load_profile(nick):
     path = cache_path("profile", nick, f"profile_{nick}.json")
     if not os.path.exists(path):
-        raise AdvisorError(f"找不到 {nick} 的個人檔案（伺服器 {REGION}），"
-                           f"請先執行：python -m solare.advisor profile {nick} --region {REGION}")
+        raise AdvisorError(i18n.t("err_no_profile", nick=nick, region=REGION))
     with open(path, encoding="utf-8") as f:
         return json.load(f)
 

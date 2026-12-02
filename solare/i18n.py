@@ -102,6 +102,15 @@ MSG = {
                       "Voice panel not found; you can type teammate names manually"),
     "query_failed_status": ("查詢失敗：{e}", "Query failed: {e}"),
     "query_nick_failed": ("查詢 {nick} 失敗：{e}", "Lookup of {nick} failed: {e}"),
+    "list_sep": ("、", ", "),
+    "querying": ("查詢 {names}…", "Looking up {names}…"),
+    "err_deadline": ("超過時限，資料不足", "Timed out before enough data was fetched"),
+    "err_no_key": ("找不到 API key：請在主視窗「設定」頁填入", "No API key: enter it on the main window's Settings page"),
+    "err_quota": ("今日查詢額度剩 {n} 次，暫停查詢", "Only {n} API calls left today; lookups paused"),
+    "err_conn": ("連線失敗：{e}", "Connection failed: {e}"),
+    "err_retries": ("重試太多次仍失敗", "Still failing after too many retries"),
+    "err_no_profile": ("找不到 {nick} 的個人檔案（伺服器 {region}）", "No profile found for {nick} (server {region})"),
+    "err_profile_save": ("個人檔案沒有存檔成功：{path}", "Profile could not be saved: {path}"),
     # 右下角圖示
     "tray_tip": ("索拉雷 Overlay（監看中）", "Solare Overlay (watching)"),
     "tray_toggle": ("顯示／隱藏懸浮面板", "Show / hide floating panel"),
@@ -289,7 +298,7 @@ def set_lang(lang):
 
 def t(key, **kw):
     zh, en = MSG[key]
-    text = en if LANG == "en" and en else zh
+    text = en if LANG == "en" and en is not None else zh
     return text.format(**kw) if kw else text
 
 

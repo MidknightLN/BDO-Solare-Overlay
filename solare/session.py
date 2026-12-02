@@ -4,6 +4,7 @@ import os
 import time
 
 from solare import advisor as A
+from solare import i18n
 
 
 def similar(a, b):
@@ -91,11 +92,11 @@ def lookup(nick, known, progress=lambda msg: None, try_confusable=True):
     hit = find_known([nick], known)
     if hit:
         return hit
-    progress(f"查詢 {nick}…")
+    progress(i18n.t("querying", names=nick))
     d = A.fetch_player(nick, A.RULES["recent_n"])
     if d is None and try_confusable:
         for alt in confusable_variants(nick, limit=1):
-            progress(f"查詢 {alt}…")
+            progress(i18n.t("querying", names=alt))
             d = A.fetch_player(alt, A.RULES["recent_n"])
     if d is None:                       # 404：查無此人（多半是 OCR 錯字或隱藏玩家）
         card, rating = card_from_matches(nick, []), None
@@ -147,7 +148,7 @@ def resolve_groups(groups, known, progress=lambda msg: None, stop_after=None):
                 todo.append((nxt, len(g) == 1))        # 只有一種寫法時才試 l↔I 換字
         if not todo:
             break
-        progress("查詢 " + "、".join(n for n, _ in todo) + "…")
+        progress(i18n.t("querying", names=i18n.t("list_sep").join(n for n, _ in todo)))
         if len(todo) == 1:
             lookup(todo[0][0], known, try_confusable=todo[0][1])
         else:
@@ -260,7 +261,7 @@ def evaluate(profile, my_rating, mates, ratings, blacklist=()):
     verdict, log = A.decide(profile, my_rating, mates, ratings)
     bad = [m["nick"] for m in mates if is_blacklisted(m.get("nick"), blacklist)] if A.HINTS["blacklist"] else []
     if bad:   # 黑名單排在最前面
-        return "退出", [Line("blacklist", "blacklist", data=bad, names="、".join(bad))] + log
+        return "退出", [Line("blacklist", "blacklist", data=bad, names=i18n.t("list_sep").join(bad))] + log
     return verdict, log
 
 
@@ -270,7 +271,7 @@ def headlines(verdict, log):
     tags = {getattr(s, "tag", None): s for s in log}
     out = []
     if "blacklist" in tags:
-        out.append(t("h_blacklist", names="、".join(tags["blacklist"].data)))
+        out.append(t("h_blacklist", names=i18n.t("list_sep").join(tags["blacklist"].data)))
     for tag, key in (("rating_gap", "h_gap"), ("zero_grab", "h_zero"), ("class", "h_class"), ("recent_wr", "h_recent")):
         if tag in tags:
             out.append(t(key))

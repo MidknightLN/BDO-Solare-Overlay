@@ -564,6 +564,7 @@ The API key is stored in `config.json` (never uploaded).
 - With multiple monitors at different scaling, the HP-bar info may be offset
 - A just-finished match may take 20–30 minutes to appear in the API
 - Dates of early-season matches from the API are unreliable (some are recorded with a later date), so the match-analysis chart uses match order; date filters and session stats may be off for that period
+- **Awakening vs. succession can't be seen**: both use the same class icon, so the branch is guessed from how often that player used each branch of the class in their last 20 matches; if they play the other branch this time or switch during the match, the program can't tell (grab count and compatibility may be off). Fix it manually on the floating panel
 - Voice-panel icon fingerprints start out sparse; unrecognized icons fall back to recent records, and each match adds more
 - Down Attack sits behind Cloudflare, which blocks Python's default User-Agent; the program sends `BDO-Solare-Overlay/0.1`
 

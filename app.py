@@ -1138,7 +1138,7 @@ def summary_text(s):
     if s["daily_remaining"] is not None:
         left.append(T("sum_daily", n=s["daily_remaining"]))
     if left:
-        parts.append("\n" + "、".join(left) + T("sum_unit"))
+        parts.append("\n" + T("list_sep").join(left) + T("sum_unit"))
     return "".join(parts)
 
 
@@ -1270,7 +1270,7 @@ class OverlayController(QObject):
         nick = self.cfg.get("my_nick")
         path = A.cache_path("profile", nick, f"profile_{nick}.json")
         if not err and not os.path.exists(path):
-            err = f"個人檔案沒有存檔成功：{path}"     # 不再自動重建（避免一直重試）
+            err = T("err_profile_save", path=path)     # 不再自動重建（避免一直重試）
         if err:
             if self.mw is not None:
                 self.mw.on_status(T("mw_start_failed", e=err))
