@@ -154,7 +154,7 @@ The **main window** opens (menu on the left):
 | Home | "Start overlay / Stop overlay" button, "Show / hide floating panel" and "Clear canvas (HP-bar info)" (available while the overlay runs), current state (watching / entered / in match), your rating and today's record, API calls left today |
 | Settings | Server, family name, display language, when clicking X (ask / minimize to tray / quit), API key ("Test connection" looks yourself up once to check the key, server and family name) |
 | Reminders | On/off switch and threshold for each reminder, applied as soon as you click Save; "Restore defaults" |
-| Match analysis | **Rule effects**: from your own record, how your win rate changes when each rule applies (rating gap, zero grabs, 6th+ game of a session, lost the previous two, opponents with 2+ more grabs, three opponent grabs), marked effective / no effect / too few games; whether to be reminded is up to you on the Reminders page (this tab opens automatically after your profile is first built); "Sync my matches"; filter by class, rating before the match and date; overview and rating chart; win-rate comparison by teammate class and opponent class (all classes listed, with classes you've never met filled in from big data; with a "Big data" column from the top-ranked players' compatibility table **for the server chosen in Settings**, which your numbers lean on when you have few games; only TW has a table so far, other servers show "none yet" and use only your own record), zero grabs and session length (game number within a session). Computed from your local records; only syncing uses the API (usually 1 call) |
+| Match analysis | **Rule effects**: from your own record, how your win rate changes when each rule applies (rating gap, zero grabs, 6th+ game of a session, lost the previous two, opponents with 2+ more grabs, three opponent grabs), marked effective / no effect / too few games; "teammate learning a class" needs each teammate's own history at the time, which your record can't provide, so it shows the big-data result (marked "Big data"); whether to be reminded is up to you on the Reminders page (this tab opens automatically after your profile is first built); "Sync my matches"; filter by class, rating before the match and date; overview and rating chart; win-rate comparison by teammate class and opponent class (all classes listed, with classes you've never met filled in from big data; with a "Big data" column from the top-ranked players' compatibility table **for the server chosen in Settings**, which your numbers lean on when you have few games; only TW has a table so far, other servers show "none yet" and use only your own record), zero grabs and session length (game number within a session). Computed from your local records; only syncing uses the API (usually 1 call) |
 | Streaming | OBS browser source switch, port, copy URL (see 3-6) |
 | About | Version, report a problem, export diagnostics |
 
@@ -261,7 +261,7 @@ The **main window** opens (menu on the left):
 - Each HP-bar row only ever shows one line of info (different spellings read for the same row count as the same person)
 - Players not found show their name and "查無紀錄" (no record); blacklisted players get a red "雷"
 - **Your own row** is shown too (marked with a green "我" (me)): the rating comes from the in-game panel, class and win rate from the local match cache, **with no API query**
-- **Opponent hints**: an opponent 150+ points above you → "⚠ 比你高 …" (… above you), and the lowest-rated player on your team (including you) is marked: a teammate gets "注意保護" (protect), you get "注意自保" (stay safe); an opponent 150+ points below you → "比你低 …，可優先針對" (… below you, focus target). Threshold `opp_gap`; can be turned off in the settings
+- **Opponent hints**: an opponent 150+ points above you → "⚠ 比你高 …" (… above you), and the lowest-rated player on your team (including you) is marked: a teammate gets "注意保護" (protect), you get "注意自保" (stay safe); an opponent 150+ points below you → "比你低 …，可優先針對" (… below you, focus target). Threshold `opp_gap`; can be turned off in the settings. An opponent who may be learning a class → "練角？近期 N 場" (new class? N recent) (`opp_alt`)
 - With `hint_language` set to `en`, all of these texts are shown in English
 - Hidden while the game is in the background and shown again when you switch back; cleared after the match
 
@@ -276,7 +276,8 @@ Reminder switches and thresholds can be changed on the main window's Reminders p
  "hint_language": "en",
  "rules": {"rating_gap_hard": 150, "opp_gap": 150, "zero_grab_remind": -0.05},
  "hints": {"blacklist": true, "rating_gap": true, "zero_grab": true,
-           "recent_wr": false, "opp_high": true, "opp_low": true},
+           "alt_class": true, "recent_wr": false,
+           "opp_high": true, "opp_low": true, "opp_alt": true},
  "blacklist": ["PlayerA"],
  "show_in_screenshot": false
 }
@@ -287,7 +288,7 @@ Reminder switches and thresholds can be changed on the main window's Reminders p
 | `region` | Server: TW, NA, EU, KR, JP, SA, ASIA, RU, TR |
 | `hint_language` | Overlay display language: `zh-TW` or `en` (reminders, reasons, class names, HP-bar info, menus) |
 | `rules` | Thresholds, e.g. `rating_gap_hard` (how far below you a teammate must be to trigger a reminder), `opp_gap` (how far above/below you an opponent must be to show a hint), `zero_grab_remind` (how low your zero-grab effect must be to remind). Full list: `RULES` in `solare/advisor.py` |
-| `hints` | On/off per reminder: `blacklist`, `rating_gap`, `zero_grab`, `recent_wr` (recent win rate), `opp_high` (opponent much higher, including "protect" / "stay safe"), `opp_low` (opponent much lower) |
+| `hints` | On/off per reminder: `blacklist`, `rating_gap`, `zero_grab`, `alt_class` (teammate learning a class), `recent_wr` (recent win rate), `opp_high` (opponent much higher, including "protect" / "stay safe"), `opp_low` (opponent much lower), `opp_alt` (opponent learning a class) |
 | `blacklist` | Blacklist (clicking "標記"/"Mark" on the floating panel also writes here) |
 | `show_in_screenshot` | When `true`, the overlay appears in screenshots (for bug reports); keep it `false` normally |
 | `obs` | OBS streaming: `enabled` (default `false`), `port` (default 8765); see "3-6 OBS streaming" |
@@ -476,6 +477,10 @@ About 2 requests (your matches come from the local cache). Output:
    - Based on each player's own record: some players do fine with zero-grab lineups, in which case the details just say "不提醒" (no reminder)
    - Not applied when a teammate's class is unknown
 2. **A teammate is 150+ points below you** (regardless of how high their rating is) → "當前隊友分數落差較大，需小心". Your rating comes from the in-game Solare panel, falling back to your profile, and to one API query if neither has it
+3. **A teammate may be learning a class**: the class they're on appeared ≤ 2 times in their last 20 matches (`alt_max` in `RULES`; not checked with fewer than 10 recent matches) → "當前隊友可能在練角，需小心"
+   - Ratings are shared across the family, so a new class is matched at the main class's rating
+   - TW big data (869 top-ranked players): 1,542 such matches, win rate 7.3% below the player's usual; 12.7% below when the class wasn't played at all in the previous 20
+   - The class comes from the icon; when the icon isn't recognized, their most-played class is used, which never triggers this
 
 #### Scored rules (total ≤ −2 → "當前隊友近期勝率偏低，需小心", teammates' recent win rate is low; off by default, turn it on in Reminders)
 

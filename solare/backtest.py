@@ -140,7 +140,28 @@ def write_reports(results, folder=None):
     return md, cs
 
 
-def class_matrix(results, season=None):
+def alt_class_effect(players, window=20, max_n=2):
+    """練角：這場的職業在他前 window 場（積分賽）中出現 ≤ max_n 次時的勝率，和本人平時比。
+    players＝{名字: 場次}；回傳 {"n", "wr", "diff"}（diff＝觸發場勝負減本人平時勝率的平均），沒有觸發回傳 None。"""
+    n = w = 0
+    d = 0.0
+    for nick, ms in players.items():
+        rows = []
+        for m in sorted(ms, key=lambda m: m["record_no"]):
+            me = next((p for p in m.get("allies", []) if p["user_nickname"] == nick), None)
+            if me and m.get("vary_rank_rating"):
+                rows.append((me["class_type"], bool(m["is_winner"])))
+        if len(rows) <= window:
+            continue
+        base = sum(x for _, x in rows) / len(rows)
+        for i in range(window, len(rows)):
+            c, x = rows[i]
+            if sum(1 for p, _ in rows[i - window:i] if p == c) <= max_n:
+                n, w, d = n + 1, w + x, d + x - base
+    return {"n": n, "wr": round(w / n, 4), "diff": round(d / n, 4)} if n else None
+
+
+def class_matrix(results, season=None, players=None):
     """職業對職業相性表（附在程式裡發佈）：
     {"mates": {"自己職業:分支": {"隊友職業:分支": [勝率差, 場數]}}, "enemies": {...}}
     勝率差＝同場時的勝率 − 那位玩家平時的勝率（各組前段玩家合計）。不含玩家名字。"""
@@ -151,4 +172,8 @@ def class_matrix(results, season=None):
         for side in ("mates", "enemies"):
             out[side][g["key"]] = {f"{r['cls']}:{r['branch']}": [round(r["diff"], 4), r["n"]]
                                    for r in g[side + "_all"]}
+    if players:
+        alt = alt_class_effect(players)
+        if alt:
+            out["rules"] = {"alt_class": alt}
     return out

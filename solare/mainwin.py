@@ -37,7 +37,7 @@ SW_HIDE, SW_RESTORE = 0, 9
 REPO_URL = "https://github.com/MidknightLN/BDO-Solare-Overlay"
 LANG_NAMES = {"zh-TW": "繁體中文", "en": "English"}
 CLOSE_ACTIONS = ("ask", "tray", "quit")      # 按右上角 X：每次詢問／縮到右下角／結束程式
-HINT_KEYS = ("blacklist", "rating_gap", "zero_grab", "recent_wr", "opp_high", "opp_low")
+HINT_KEYS = ("blacklist", "rating_gap", "zero_grab", "alt_class", "recent_wr", "opp_high", "opp_low", "opp_alt")
 
 
 # ---------------------------------------------------------------- 不依賴畫面的工具函式（可單獨測試）
@@ -681,6 +681,21 @@ class MainWindow(QWidget):
                 NumItem(f"{r['adj']:+.1%}" if r["n"] else "-", r["adj"], signed_color(r["adj"]) if r["n"] else None),
                 NumItem(v_text, order[r["verdict"]], v_color),
                 NumItem("—" if hint is None else T("an_hint_on") if hint else T("an_hint_off"), bool(hint)),
+            ])
+        big = A.matrix_rule("alt_class")     # 練角：需要每位隊友當時的紀錄，個人回測做不到，用大數據的結果
+        if big:
+            base = big["wr"] - big["diff"]
+            hint = A.HINTS.get("alt_class")
+            rows.append([
+                NumItem(T("an_r_alt_class", a=A.RULES["alt_max"]), 0),
+                NumItem(T("an_when_pre"), False),
+                NumItem(str(big["n"]), big["n"]),
+                NumItem(f"{big['wr']:.0%}", big["wr"]),
+                NumItem(f"{base:.0%}", base),
+                NumItem(f"{big['diff']:+.0%}", big["diff"], signed_color(big["diff"])),
+                NumItem(f"{big['diff']:+.1%}", big["diff"], signed_color(big["diff"])),
+                NumItem(T("an_v_big"), 0, BAD),
+                NumItem(T("an_hint_on") if hint else T("an_hint_off"), bool(hint)),
             ])
         fill_table(self.tb_rules, rows)
         self.tb_rules.sortItems(0, Qt.AscendingOrder)       # 有效的排最前面

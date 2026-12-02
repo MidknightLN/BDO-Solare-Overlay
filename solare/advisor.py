@@ -159,6 +159,8 @@ RULES = {
     "shrink_k": 10,             # 個人資料要多少場才算可信（越大越保守）
     "class_min_games": 8,       # 自己＋參考玩家合計至少幾場，才拿職業相性來加減分
     "leave_at": -2,             # 總分 ≤ 此值 → 提醒「當前隊友相性不佳」
+    "alt_max": 2,               # 練角：這場的職業在他近期場次中出現 ≤ 此次數
+    "alt_min_recent": 10,       # 近期場次少於此數不判斷練角（資料不足）
 }
 
 # 其他語言的遊戲畫面關鍵字（config.json 的 "keywords"，加在內建繁中關鍵字之後）
@@ -169,9 +171,11 @@ HINTS = {
     "blacklist": True,      # 黑名單隊友
     "rating_gap": True,     # 隊友分數落差
     "zero_grab": True,      # 我方 0 抓
-    "recent_wr": False,     # 隊友近期勝率偏低（預設關：只有 0 抓與分差預設提醒，其他由使用者看「規則效果」自己決定）
+    "recent_wr": False,     # 隊友近期勝率偏低（預設關：由使用者看「規則效果」自己決定）
+    "alt_class": True,      # 隊友可能在練角（大數據：勝率約低 7%，所有人通用）
     "opp_high": True,       # 開打後：對手比你高很多（含「注意保護」）
     "opp_low": True,        # 開打後：對手比你低很多（可優先針對）
+    "opp_alt": True,        # 開打後：對手可能在練角（可優先針對）
 }
 
 
@@ -446,6 +450,21 @@ def matrix_value(my_key, other_key, side="mates"):
     return (v[0], v[1]) if v else (0.0, 0)
 
 
+def matrix_rule(key):
+    """大數據的通用規則回測結果（例：練角）：{"n", "wr", "diff"}；沒有回傳 None。"""
+    return class_matrix().get("rules", {}).get(key)
+
+
+def alt_games(card):
+    """練角：這場的職業在他近期場次中出現幾次；≤ RULES["alt_max"] 才回傳次數，否則 None。
+    分數是家門共用的，練新職業時仍用主職業的分數配對。近期場次太少（資料不足）不判斷。"""
+    rows = card.get("recent") or []
+    if card.get("class") is None or len(rows) < RULES["alt_min_recent"]:
+        return None
+    n = sum(1 for r in rows if r[0] == card["class"])
+    return n if n <= RULES["alt_max"] else None
+
+
 def shrink(own, n_own, prior, k):
     return (own * n_own + prior * k) / (n_own + k)
 
@@ -583,6 +602,13 @@ def decide(profile, my_rating, mates, mate_ratings):
         for t, r in zip(mates, mate_ratings):
             if r is None:
                 log.append(Line("mate_rating_unknown", nick=t["nick"]))
+
+    if HINTS["alt_class"]:
+        for t in mates:
+            n = alt_games(t)
+            if n is not None:
+                hard.append(Line("alt", "alt_class", nick=t["nick"], m=len(t["recent"]), n=n,
+                                 cls=i18n.class_name(t["class"])))
 
     mc, mb = profile["my_class"]
     grabs = has_grab(mc, mb) + sum(has_grab(t["class"], t["branch"]) for t in mates if grab_known(t["class"], t["branch"]))

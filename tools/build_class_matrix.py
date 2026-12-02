@@ -48,7 +48,7 @@ def main():
         print("抓取結束：", r, flush=True)
     res = BT.analyze()
     md, cs = BT.write_reports(res)
-    m = BT.class_matrix(res, season=(B.load_plan() or {}).get("season"))
+    m = BT.class_matrix(res, season=(B.load_plan() or {}).get("season"), players=B.load_players())
     A.write_json(matrix_path(), m, indent=0)
     print(f"相性表：{matrix_path()}（{len(m['mates'])} 組）\n報告：{md}\n      {cs}")
 

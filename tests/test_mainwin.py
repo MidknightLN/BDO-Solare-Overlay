@@ -9,6 +9,7 @@ import pytest
 from PySide6.QtCore import QObject, Signal
 from PySide6.QtWidgets import QApplication
 
+from solare import __version__
 from solare import advisor as A
 from solare import mainwin as M
 
@@ -120,7 +121,7 @@ def test_diagnostics_has_no_other_players_or_key(tmp_path):
 
 def test_report_url_has_version():
     url = M.report_url({"region": "TW"}, ["1920x1080 @1"])
-    assert url.startswith(M.REPO_URL + "/issues/new?") and "0.9.0" in url
+    assert url.startswith(M.REPO_URL + "/issues/new?") and __version__ in url
 
 
 def test_program_quit_is_not_blocked_by_main_window(app):

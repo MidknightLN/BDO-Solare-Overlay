@@ -272,7 +272,8 @@ def headlines(verdict, log):
     out = []
     if "blacklist" in tags:
         out.append(t("h_blacklist", names=i18n.t("list_sep").join(tags["blacklist"].data)))
-    for tag, key in (("rating_gap", "h_gap"), ("zero_grab", "h_zero"), ("class", "h_class"), ("recent_wr", "h_recent")):
+    for tag, key in (("rating_gap", "h_gap"), ("zero_grab", "h_zero"), ("alt_class", "h_alt"),
+                     ("class", "h_class"), ("recent_wr", "h_recent")):
         if tag in tags:
             out.append(t(key))
     if verdict == "退出" and not out:       # 保險：有提醒但沒有對應的標題時至少不要空白
@@ -392,23 +393,26 @@ def my_summary(nick, matches, rating, now=None):
     }
 
 
-def opponent_hints(mine, enemy, my_rating, gap=None, high=None, low=None):
-    """開打後對手提示：對手比你高／低 gap 分以上時標在他的血條旁；有偏高的對手時，
+def opponent_hints(mine, enemy, my_rating, gap=None, high=None, low=None, alt=None):
+    """開打後對手提示：對手比你高／低 gap 分以上、或可能在練角時標在他的血條旁；有偏高的對手時，
     我方（含自己）分數最低的人：是隊友標「注意保護」，是自己標「注意自保」。
-    mine/enemy = [(資料, 分數, y)]，回傳加上 hint 的新列表。"""
+    mine/enemy = [(資料, 分數, y)]，回傳加上 hint 的新列表。自己的分數未知時只標練角。"""
     from solare.i18n import t
     gap = A.RULES["opp_gap"] if gap is None else gap
     high = A.HINTS["opp_high"] if high is None else high
     low = A.HINTS["opp_low"] if low is None else low
-    if my_rating is None:
-        return mine, enemy
+    alt = A.HINTS["opp_alt"] if alt is None else alt
     new_enemy, any_high = [], False
     for card, r, y in enemy:
         hint = None
-        if r is not None and high and r - my_rating >= gap:
+        if my_rating is not None and r is not None and high and r - my_rating >= gap:
             hint, any_high = (t("opp_high", d=r - my_rating), "#f0a020"), True
-        elif r is not None and low and my_rating - r >= gap:
+        elif my_rating is not None and r is not None and low and my_rating - r >= gap:
             hint = (t("opp_low", d=my_rating - r), "#4cc26b")
+        n = A.alt_games(card) if alt else None
+        if n is not None:
+            text = t("opp_alt", n=n)
+            hint = (hint[0] + "  " + text, hint[1]) if hint else (text, "#4cc26b")
         new_enemy.append((dict(card, hint=hint) if hint else card, r, y))
     new_mine = list(mine)
     if any_high:
