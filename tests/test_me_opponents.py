@@ -31,7 +31,16 @@ def test_opponent_hints_high_low_and_protect():
     mi, en = S.opponent_hints(mine, enemy, 1550, gap=150)
     assert en[0][0]["hint"][0].startswith("⚠ 比你高 150")
     assert "可優先針對" in en[1][0]["hint"][0] and "hint" not in en[2][0]
-    assert mi[0][0]["hint"][0] == "注意保護" and "hint" not in mi[1][0]   # 分數最低的隊友（不含自己）
+    assert mi[0][0]["hint"][0] == "注意保護" and "hint" not in mi[1][0]   # 隊友甲 1500 是我方最低
+    assert "hint" not in mi[2][0]
+
+
+def test_opponent_hints_protect_self_when_lowest():
+    # 兩位隊友都比你高：我方分數最低的是自己 → 標在自己的血條旁「注意自保」（自己那一列可能沒有分數，用 my_rating）
+    mine = [(card("隊友甲"), 1650, 0.45), (card("隊友乙"), 1620, 0.5), (card("我", me=True), None, 0.56)]
+    mi, _ = S.opponent_hints(mine, [(card("高"), 1800, 0.45)], 1550, gap=150)
+    assert mi[2][0]["hint"][0] == "注意自保"
+    assert "hint" not in mi[0][0] and "hint" not in mi[1][0]
 
 
 def test_opponent_hints_no_protect_without_high_enemy():

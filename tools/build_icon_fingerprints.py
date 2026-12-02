@@ -1,8 +1,8 @@
 """從舊截圖建立職業圖示指紋（solare/icon_fingerprints.json）。不花 API：職業用本機場次快取標記。
 
 用法（專案根目錄）：
-  .venv\\Scripts\\python.exe -m tools.build_icon_fingerprints            # 預設用 config.json 的家族名
-  .venv\\Scripts\\python.exe -m tools.build_icon_fingerprints --me 你的家族名
+  .venv\\Scripts\\python.exe -m tools.build_icon_fingerprints            # 預設用 config.json 的家門名稱
+  .venv\\Scripts\\python.exe -m tools.build_icon_fingerprints --me 你的家門名稱
 
 讀取：
   - cache/debug/*_left.png、*_right.png（overlay 讀隊伍欄時存的截圖）→ 隊伍欄圖示
@@ -93,11 +93,11 @@ def clean(fps):
 
 def main():
     ap = argparse.ArgumentParser(description="從舊截圖建立職業圖示指紋（不花 API）")
-    ap.add_argument("--me", default=default_nick(), help="你的家族名（預設讀 config.json）")
+    ap.add_argument("--me", default=default_nick(), help="你的家門名稱（預設讀 config.json）")
     ap.add_argument("--region", default=None, help=f"伺服器：{'/'.join(A.REGIONS)}（預設讀 config.json，沒有就 TW）")
     a = ap.parse_args()
     if not a.me:
-        raise SystemExit("請用 --me 指定你的家族名")
+        raise SystemExit("請用 --me 指定你的家門名稱")
     A.set_region(a.region or A.config_region())
     matches, _ = H.cached(a.me)
     if not matches:

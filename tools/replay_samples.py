@@ -1,7 +1,7 @@
 """用錄好的樣本重播偵測流程（與實際偵測共用 MatchTracker），檢查事件與耗時。
 
 用法（專案根目錄）：
-  .venv\\Scripts\\python.exe -m tools.replay_samples 你的家族名
+  .venv\\Scripts\\python.exe -m tools.replay_samples 你的家門名稱
 """
 import glob
 import os

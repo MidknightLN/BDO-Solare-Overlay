@@ -1,11 +1,12 @@
 """索拉雷進場判斷 Overlay（資料來源：Down Attack）
 
 用法（專案根目錄）：
-  .venv\\Scripts\\pythonw.exe app.py              # 讀 config.json 的 my_nick
-  .venv\\Scripts\\python.exe  app.py 你的家族名     # 第一次：指定你的家族名稱（會存進 config.json）
+  .venv\\Scripts\\pythonw.exe app.py              # 開主視窗（設定都在主視窗裡）
+  .venv\\Scripts\\python.exe  app.py 你的家門名稱     # 也可以從指令指定家門名稱（會存進 config.json）
 
-運作：背景每秒看一次遊戲畫面（遊戲在前景才看）→ 偵測到「等待入場」自動彈出 →
-讀語音面板的隊友 → 查 Down Attack → 顯示提醒。開打後自動隱藏。工作列右下圖示可結束。
+運作：先開主視窗，在首頁按「開啟 overlay」才開始偵測。之後背景每秒看一次遊戲畫面（遊戲在前景才看）→
+偵測到「等待入場」自動彈出 → 讀語音面板的隊友 → 查 Down Attack → 顯示提醒。開打後縮成一行。
+關掉主視窗會縮到工作列右下圖示；結束程式在圖示的右鍵選單。
 """
 import argparse
 import ctypes
@@ -21,19 +22,41 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QGridLayout, QHBoxLayout
 
 from solare import advisor as A
 from solare import icons
+from solare import names
 from solare.i18n import t as T
 from solare import session as S
 
-ROOT = os.path.dirname(os.path.abspath(__file__))
+from solare import APP_DIR as ROOT   # 原始碼＝專案資料夾；exe＝exe 所在資料夾
 CONFIG_PATH = os.path.join(ROOT, "config.json")
 TICK_MS = 1000       # 平常每秒一次：只截比分條一小塊（約 1ms）
 TICK_FAST_MS = 400   # 等待入場、還沒查到兩位隊友時：每 0.4 秒讀一次語音面板（約 100ms／次，只持續到查到為止）
-HIDE_AFTER_START_MS = 5000   # 開打後幾毫秒把主面板縮成一行
+HIDE_AFTER_START_MS = 5000   # 開打後幾毫秒把懸浮面板縮成一行
 WDA_EXCLUDEFROMCAPTURE = 0x11
 SW_HIDE, SW_SHOWNOACTIVATE = 0, 4
 # overlay 預設不出現在截圖裡（才不會擋住偵測）。config.json 設 "show_in_screenshot": true 可暫時關閉，
 # 方便截圖回報畫面問題（PrintScreen、剪取工具也會受這個設定影響）。
 EXCLUDE_FROM_CAPTURE = True
+OBS = None   # OBS 瀏覽器來源（config.json 的 obs.enabled 打開時才有）
+
+
+def widget_png(widget):
+    """把元件畫成 PNG（保留透明背景），給 OBS 網頁用。"""
+    from PySide6.QtCore import QBuffer, QByteArray, QIODevice
+    data = QByteArray()
+    buf = QBuffer(data)
+    buf.open(QIODevice.WriteOnly)
+    widget.grab().save(buf, "PNG")
+    return bytes(data)
+
+
+def game_rect():
+    """遊戲畫面在螢幕上的位置 (x, y, w, h)（實體像素）；找不到遊戲回傳 None。"""
+    try:
+        from solare import capture
+        h = capture.find_bdo_window()
+        return capture.client_rect_screen(h) if h else None
+    except Exception:
+        return None
 
 
 def apply_capture_exclusion(widget):
@@ -135,6 +158,7 @@ class Worker(QObject):
             self.timer.stop()
             self.timer.deleteLater()
             self.timer = None
+        QThread.currentThread().quit()     # 計時器停好之後才結束執行緒（主視窗「關閉 overlay」用）
 
     def _maybe_refresh(self):
         """離場後重算相性：只在場外做，API 還沒有新場次就依 REFRESH_BACKOFF 間隔再試。"""
@@ -208,6 +232,13 @@ class Worker(QObject):
         import datetime
         if not self.icon_queue:
             return
+        try:
+            names.known_names(self.my_nick, refresh=True)       # 新場次的玩家加進「遇過的人」
+            n = S.learn_names(self.icon_queue, self.my_nick)
+            if n:
+                self._log_event(f"名字讀錯對照學習：新增 {n} 筆")
+        except Exception as e:
+            self._log_event(f"名字學習失敗：{e}")
         try:
             added, keep = S.learn_icons(self.icon_queue, self.my_nick)
         except Exception as e:
@@ -297,6 +328,11 @@ class Worker(QObject):
     def _resolve_sides(self, mine_rows, enemy_rows, mine_side, me_y=None):
         A.set_deadline(40)
 
+        def with_known(rows):
+            """每一列的寫法前面加上「最可能是哪個遇過的人」。"""
+            return [(r[0], r[1], names.expand([r[2] or [r[0]]], self.my_nick)[0], *r[3:]) for r in rows]
+        mine_rows, enemy_rows = with_known(mine_rows), with_known(enemy_rows)
+
         def side(rows):
             try:
                 return S.resolve_side(rows, self.known, self.status.emit)
@@ -322,7 +358,7 @@ class Worker(QObject):
         self._emit_sides()
 
     def _emit_sides(self):
-        """對手提示依最新的雙方資料重算（先拿掉舊的提示），再送給畫布與主面板。"""
+        """對手提示依最新的雙方資料重算（先拿掉舊的提示），再送給畫布與懸浮面板。"""
         mine, enemy, geom, mine_side = self.sides_state
         strip = lambda rows: [({k: v for k, v in c.items() if k != "hint"}, r, y) for c, r, y in rows]
         mine, enemy = S.opponent_hints(strip(mine), strip(enemy), self.my_rating_val)
@@ -343,6 +379,8 @@ class Worker(QObject):
             return
         finally:
             A.set_deadline(None)
+        if card.get("verified"):
+            names.remember_alias(old["nick"], card["nick"])
         if old.get("class_src") == "icon":
             card = S.with_icon_class(card, old["class"])
         self.sides_state[1][idx] = (card, rating, y)
@@ -354,6 +392,7 @@ class Worker(QObject):
         查不到才試第二種寫法（最多 2 次）；兩位都查到就不再查。自己的分數不查 API。"""
         mates, ratings, err = [], [], ""
         candidates = S.apply_aliases(candidates, self.aliases)   # 手動改正過的名字不會被 OCR 錯字蓋回去
+        candidates = names.expand(candidates, self.my_nick)        # 像遇過的人（OCR 漏字、錯字）→ 先查那個人
         A.set_deadline(30)
         try:
             mates, ratings = S.resolve_teammates(candidates, self.known, progress=self.status.emit)
@@ -381,6 +420,8 @@ class Worker(QObject):
         A.set_deadline(20)
         try:
             t, r = S.lookup(nick, self.known, self.status.emit)   # 查過就沿用，不重複查
+            if t.get("verified"):
+                names.remember_alias(old, t["nick"])            # 永久記住：下次 OCR 讀成 old 就直接查改正的名字
             self.mate_updated.emit(idx, t, r)
             verified = {m["nick"] for m, _ in self.known if m.get("verified")}
             if len(verified) >= 2:
@@ -439,7 +480,7 @@ class Overlay(QWidget):
         self.manual_class = {}     # 本場手動選的職業 {名字: (職業, 分支) 或 None}
         self.entry = None          # 本場判斷紀錄（開打或離場時寫入）
         self.deciding = False      # 只有「等待入場」期間才登記判斷（賽後重算相性／讀到分數不可產生紀錄）
-        # 不用半透明背景：半透明（layered）視窗可能讓中文輸入法無法輸入，主面板要能打字
+        # 不用半透明背景：半透明（layered）視窗可能讓中文輸入法無法輸入，懸浮面板要能打字
         self.setAttribute(Qt.WA_StyledBackground)
         self.setAttribute(Qt.WA_ShowWithoutActivating)  # 彈出時不搶遊戲焦點
         self.setStyleSheet(STYLE)
@@ -553,6 +594,11 @@ class Overlay(QWidget):
         lay.addLayout(foot)
 
         self.hide_timer = QTimer(self, singleShot=True, timeout=lambda: self.set_compact(True))
+        self.obs_timer = QTimer(self, singleShot=True, interval=200, timeout=self._push_obs)
+        self._obs_rect = None            # 上次推給 OBS 時的遊戲畫面位置
+        # 遊戲晚開、移動、改解析度時重新推送（面板本身沒變化也要讓直播畫面對齊）
+        self.obs_watch = QTimer(self, interval=2000, timeout=self._watch_obs)
+        self.obs_watch.start()
         self.shown = False
         self._drag = None
         self.setMinimumWidth(460)
@@ -578,13 +624,14 @@ class Overlay(QWidget):
             self._drag = None
             self.cfg["pos"] = [self.x(), self.y()]
             save_config(self.cfg, ["pos"])
+            self.schedule_obs()
 
     # --- 事件
     @Slot()
     def on_waiting(self):
         self.hide_timer.stop()
         self._clear_enemies()
-        self.set_compact(False)          # 進場等待：完整主面板
+        self.set_compact(False)          # 進場等待：完整懸浮面板
         self._finish_entry("退")  # 上一場若沒開打就離場，視為退出（保險；正常在 on_left 已寫）
         self.deciding = True
         self.mates, self.ratings, self.err = [], [], ""
@@ -607,6 +654,7 @@ class Overlay(QWidget):
     @Slot(dict)
     def on_me(self, d):
         self.me_line.setText(me_text(d, self.cfg.get("my_rating")))
+        self.schedule_obs()
 
     def on_status(self, msg):
         self.status.setText(msg)
@@ -656,15 +704,35 @@ class Overlay(QWidget):
     def on_left(self):
         self._finish_entry("退")
         self._clear_enemies()
-        self.set_compact(False)          # 下次顯示時是完整主面板
+        self.set_compact(False)          # 下次顯示時是完整懸浮面板
         self.set_shown(False)
 
+    def schedule_obs(self):
+        if OBS is not None:
+            self.obs_timer.start()
+
+    def _watch_obs(self):
+        if OBS is not None and game_rect() not in (None, self._obs_rect):
+            self.schedule_obs()
+
+    def _push_obs(self):
+        """懸浮面板畫成圖交給 OBS 網頁，位置換算成相對遊戲畫面的比例。"""
+        rect = game_rect()
+        if OBS is None or rect is None:
+            return
+        self._obs_rect = rect
+        gx, gy, gw, gh = rect
+        dpr = self.devicePixelRatioF()
+        OBS.update("panel", widget_png(self), visible=self.shown,
+                   x=(self.x() * dpr - gx) / gw, y=(self.y() * dpr - gy) / gh, w=self.width() * dpr / gw)
+
     def set_shown(self, visible):
-        """顯示／隱藏主面板。用 Windows 的 ShowWindowAsync（只排進佇列、立即返回），
+        """顯示／隱藏懸浮面板。用 Windows 的 ShowWindowAsync（只排進佇列、立即返回），
         不用 Qt 的 show()/hide()：後者會同步等其他執行緒回應，和偵測執行緒死結過。
         Qt 的 show() 只在程式啟動、偵測執行緒還沒開始前呼叫一次（見 main）。"""
         self.shown = visible
         ctypes.windll.user32.ShowWindowAsync(int(self.winId()), SW_SHOWNOACTIVATE if visible else SW_HIDE)
+        self.schedule_obs()
 
     def _finish_entry(self, outcome):
         if self.entry:
@@ -680,8 +748,8 @@ class Overlay(QWidget):
 
     @Slot(list, list, tuple, str)
     def on_sides(self, mine, enemy, geom, mine_side):
-        """開打後雙方資料（偵測執行緒送來）：對手列在主面板，名字讀錯可以改。
-        主面板開打後縮成一行（不擋畫面），點「展開」就能改名。"""
+        """開打後雙方資料（偵測執行緒送來）：對手列在懸浮面板，名字讀錯可以改。
+        懸浮面板開打後縮成一行（不擋畫面），點「展開」就能改名。"""
         self.enemies = enemy
         self.enemy_header.setVisible(True)
         self._update_mini()
@@ -698,9 +766,10 @@ class Overlay(QWidget):
             info.setVisible(True)
         self.layout().activate()
         self.resize(self.sizeHint())
+        self.schedule_obs()
 
     def set_compact(self, compact):
-        """縮成一行／展開成完整主面板（只切換內部元件，不動視窗本身的顯示，避免和偵測執行緒死結）。"""
+        """縮成一行／展開成完整懸浮面板（只切換內部元件，不動視窗本身的顯示，避免和偵測執行緒死結）。"""
         if compact and not self.compact:
             self._full_width = self.width()           # 縮小後維持原本的寬度，只變矮（位置、大小不會差太多，好找）
         self.compact = compact
@@ -710,6 +779,7 @@ class Overlay(QWidget):
         self._update_mini()
         self.layout().activate()
         self.resize(self.sizeHint())
+        self.schedule_obs()
 
     def _update_mini(self):
         """縮小時那一行：開打後顯示對手人數與查不到的人；等待時顯示提醒。"""
@@ -846,6 +916,9 @@ class Overlay(QWidget):
                 parts.append(T("class_wr", p=f"{m['class_wr']:.0%}", n=m["class_n"]))
             if m["recent_wr"] is not None:
                 parts.append(T("recent_wr", n=m["recent_n"], p=f"{m['recent_wr']:.0%}"))
+            cv = S.compat_value(self.profile, m["class"], m["branch"])   # 這場隊友職業跟你的相性
+            if cv is not None:
+                parts.append(T("compat", v=f"{cv:+.0%}"))
             if not m.get("verified"):
                 parts.append(T("not_found_edit"))
             info.setText("  ".join(parts))
@@ -860,6 +933,7 @@ class Overlay(QWidget):
             w.updateGeometry()
         self.layout().activate()
         self.resize(self.sizeHint())
+        self.schedule_obs()
 
         if not self.deciding:     # 賽後才重算（相性更新、讀到新分數）：只更新畫面，不登記判斷
             return
@@ -915,7 +989,7 @@ def card_segments(card, rating, black=False):
 
 
 def me_text(d, rating=None):
-    """主面板最上面一行：我 名字 職業 分數｜近 20 場｜今日｜連勝連敗。"""
+    """懸浮面板最上面一行：我 名字 職業 分數｜近 20 場｜今日｜連勝連敗。"""
     parts = [T("me") + " " + d["nick"]]
     if d.get("class"):
         parts[0] += " " + A.class_label(*d["class"])
@@ -953,7 +1027,7 @@ class GameCanvas(QWidget):
         self.setAttribute(Qt.WA_ShowWithoutActivating)
         self.rows = []      # [(side, y比例, 片段)]
         self.focused = True
-        self.blacklist = []  # main() 會換成和主面板共用的黑名單（config.json）
+        self.blacklist = []  # main() 會換成和懸浮面板共用的黑名單（config.json）
 
     def showEvent(self, e):
         super().showEvent(e)
@@ -983,6 +1057,7 @@ class GameCanvas(QWidget):
                     [("right", self.snap(y), segs(c, r)) for c, r, y in right_cards]
         self.focused = True
         self.update()
+        self.push_obs()
 
     def paintEvent(self, e):
         if not self.rows or not self.focused:   # 沒資料或遊戲不在前景：畫空白（＝看不到）
@@ -1029,6 +1104,21 @@ class GameCanvas(QWidget):
     def clear(self):
         self.rows = []
         self.update()
+        self.push_obs()
+
+    def push_obs(self):
+        """血條旁資訊畫成透明圖交給 OBS 網頁（跟遊戲畫面一樣大，網頁直接鋪滿）。
+        直播時遊戲在不在前景都照樣顯示（主播切到 OBS 調整時，直播畫面不會突然少了資訊）。"""
+        if OBS is None:
+            return
+        if not self.rows:
+            OBS.update("canvas", visible=False)
+            return
+        focused, self.focused = self.focused, True
+        try:
+            OBS.update("canvas", widget_png(self), visible=True)
+        finally:
+            self.focused = focused
 
     @Slot(bool)
     def set_game_focus(self, focused):
@@ -1064,7 +1154,208 @@ class TrayNotifier(QObject):
         self.tray.showMessage(T("tray_match_end"), summary_text(s), QSystemTrayIcon.Information, 8000)
 
 
-def make_tray(app, overlay, canvas):
+class OverlayController(QObject):
+    """開啟／關閉 overlay（偵測執行緒＋懸浮面板＋血條旁畫布），可以重複開關。主執行緒物件。
+    第一次使用還沒有個人檔案時，先在背景下載自己這一季的紀錄建立（完成後自動開啟）。"""
+    changed = Signal()
+    profile_done = Signal(str)        # 背景建立個人檔案完成：錯誤訊息（空字串＝成功）
+
+    def __init__(self, cfg):
+        super().__init__()
+        self.cfg = cfg
+        self.tray = self.mw = None    # main 建好後設定
+        self.overlay = self.canvas = self.worker = self.thread = self.notifier = None
+        self.busy = False             # 關閉中或建立個人檔案中
+        self.building = False         # 建立個人檔案中（首頁按鈕顯示用）
+        self.profile_done.connect(self._on_profile_done)
+
+    @property
+    def running(self):
+        return self.thread is not None and not self.busy
+
+    def start(self):
+        """開啟 overlay；回傳錯誤訊息（None＝成功或已在背景處理）。"""
+        if self.thread is not None or self.busy:
+            return None
+        nick = self.cfg.get("my_nick")
+        if not nick:
+            return T("mw_need_nick")
+        try:
+            A.set_region(self.cfg.get("region"))
+        except A.AdvisorError as e:
+            return str(e)
+        if not os.path.exists(A.cache_path("profile", nick, f"profile_{nick}.json")):
+            return self._build_profile(nick)
+        try:
+            profile = A.load_profile(nick)
+        except (A.AdvisorError, OSError, ValueError) as e:
+            return str(e)
+        self._launch(nick, profile)
+        return None
+
+    def _launch(self, nick, profile):
+        """建立懸浮面板、畫布、偵測執行緒並啟動。"""
+        overlay = Overlay(self.cfg, profile)
+        thread = QThread()
+        worker = Worker(nick, profile, self.cfg.get("my_rating"))
+        worker.moveToThread(thread)
+        thread.started.connect(worker.start)
+        worker.status.connect(overlay.on_status)
+        worker.me_summary.connect(overlay.on_me)
+        worker.waiting.connect(overlay.on_waiting)
+        worker.mates_ready.connect(overlay.on_mates)
+        worker.my_rating.connect(overlay.on_my_rating)
+        worker.profile_updated.connect(overlay.on_profile)
+        worker.mate_updated.connect(overlay.on_mate_updated)
+        worker.started.connect(overlay.on_started)
+        worker.left.connect(overlay.on_left)
+        canvas = GameCanvas()   # 唯一一張透明畫布，蓋在遊戲畫面上（像 Epic Pen）
+        canvas.blacklist = overlay.blacklist    # 同一份黑名單：懸浮面板標記後，血條旁也會標「雷」
+        # 注意：偵測執行緒的訊號一律接到主執行緒物件的 slot（不可接一般函式／lambda，
+        # 否則會在偵測執行緒裡操作視窗而卡死）
+        worker.sides_ready.connect(canvas.on_sides)
+        worker.sides_ready.connect(overlay.on_sides)        # 對手列在懸浮面板，可修改名字
+        overlay.refetch_enemy.connect(worker.refetch_enemy)
+        worker.left.connect(canvas.clear)
+        worker.waiting.connect(canvas.clear)
+        worker.game_focus.connect(canvas.set_game_focus)
+        overlay.refetch.connect(worker.refetch)
+        self.notifier = TrayNotifier(self.tray)             # 主執行緒物件：每場結束的通知
+        worker.match_summary.connect(self.notifier.on_summary)
+        if self.mw is not None:                             # 主視窗首頁的狀態
+            worker.status.connect(self.mw.on_status)
+            worker.me_summary.connect(self.mw.on_me)
+            worker.waiting.connect(self.mw.on_waiting)
+            worker.started.connect(self.mw.on_started)
+            worker.left.connect(self.mw.on_left)
+        # Qt 的 show() 只在偵測執行緒啟動前呼叫；之後懸浮面板用 ShowWindowAsync 切換、
+        # 畫布只重畫內容（Qt 的 show()/hide() 會同步等其他執行緒，和偵測執行緒死結過）
+        from solare import capture
+        h = capture.find_bdo_window()
+        if h:
+            x, y, w, hh = capture.client_rect_screen(h)
+        else:
+            g = QApplication.primaryScreen().geometry()
+            x, y, w, hh = g.x(), g.y(), g.width(), g.height()
+        canvas.setGeometry(x, y, w, hh)
+        canvas.show()                 # 透明、滑鼠點穿、沒資料時什麼都不畫
+        overlay.show()
+        overlay.set_shown(False)
+        self.overlay, self.canvas, self.worker, self.thread = overlay, canvas, worker, thread
+        from solare import capture
+        capture.ALLOW_FG.update({int(overlay.winId()), int(canvas.winId())})   # 在懸浮面板上修改時照常偵測
+        thread.start()
+        self.changed.emit()
+
+    def _build_profile(self, nick):
+        """背景下載自己這一季的紀錄、建立個人檔案（約 12 次請求、十幾秒），完成後自動開啟。"""
+        import threading
+        self.busy = self.building = True
+        if self.mw is not None:
+            self.mw.on_status(T("mw_building_profile"))
+
+        def work():
+            try:
+                A.save_profile(A.build_profile(nick, total=600))
+                self.profile_done.emit("")
+            except Exception as e:          # 任何錯誤都要回到主執行緒，按鈕才不會一直停在「處理中」
+                self.profile_done.emit(str(e))
+        threading.Thread(target=work, daemon=True).start()
+        self.changed.emit()
+        return None
+
+    @Slot(str)
+    def _on_profile_done(self, err):
+        self.busy = self.building = False
+        nick = self.cfg.get("my_nick")
+        path = A.cache_path("profile", nick, f"profile_{nick}.json")
+        if not err and not os.path.exists(path):
+            err = f"個人檔案沒有存檔成功：{path}"     # 不再自動重建（避免一直重試）
+        if err:
+            if self.mw is not None:
+                self.mw.on_status(T("mw_start_failed", e=err))
+            self.changed.emit()
+            return
+        if self.mw is not None:
+            self.mw.show_rule_effects()      # 第一次下載完：先讓使用者看哪些規則對他有效
+        err = self.start()
+        if err and self.mw is not None:
+            self.mw.on_status(T("mw_start_failed", e=err))
+        self.changed.emit()
+
+    def stop(self, wait=False):
+        """關閉 overlay。wait=False（主視窗按鈕）：不等偵測執行緒，它做完手上的事再收尾；
+        wait=True（程式結束）：等它結束。"""
+        if self.thread is None or (self.busy and not wait):
+            return
+        stopping = self.busy          # 已經按過「關閉 overlay」：偵測執行緒正在自己結束
+        self.busy = True
+        self.overlay.set_shown(False)
+        self.canvas.clear()
+        if OBS is not None:           # 直播畫面馬上清掉（不等懸浮面板 0.2 秒後的推送，它可能來不及就被刪掉）
+            OBS.update("panel", visible=False)
+            OBS.update("canvas", visible=False)
+        if wait:
+            # 執行緒已在結束中就不能再送「等它回應」的呼叫（它的事件迴圈可能已經停了，會一直等）
+            if not stopping and self.thread.isRunning():
+                QMetaObject.invokeMethod(self.worker, "stop", Qt.BlockingQueuedConnection)
+            self.thread.wait(3000)
+            return
+        self.thread.finished.connect(self._cleanup)
+        QMetaObject.invokeMethod(self.worker, "stop", Qt.QueuedConnection)   # 停計時器後自己結束執行緒
+        self.changed.emit()
+
+    @Slot()
+    def _cleanup(self):
+        from solare import capture
+        capture.ALLOW_FG.clear()
+        for w in (self.overlay, self.canvas):
+            w.close()
+            w.deleteLater()
+        self.worker.deleteLater()
+        self.thread.deleteLater()
+        self.overlay = self.canvas = self.worker = self.thread = self.notifier = None
+        self.busy = False
+        self.changed.emit()
+
+    def toggle_panel(self):
+        if self.overlay is not None:
+            self.overlay.set_shown(not self.overlay.shown)
+
+    def clear_canvas(self):
+        if self.canvas is not None:
+            self.canvas.clear()
+
+
+def obs_apply(enabled, port, ctl=None):
+    """開／關 OBS 瀏覽器來源（主視窗「直播」頁與啟動時用）→ (網址或 None, 錯誤訊息)。"""
+    global OBS
+    if OBS is not None and (not enabled or OBS.port != port):
+        OBS.stop()
+        OBS = None
+    if enabled and OBS is None:
+        from solare.obs import ObsServer
+        try:
+            OBS = ObsServer(int(port))
+            OBS.start()
+        except (OSError, ValueError) as e:
+            OBS = None
+            return None, T("mw_obs_fail", e=e)
+        if ctl is not None and ctl.overlay is not None:     # overlay 已開著：馬上送一次畫面
+            ctl.overlay._obs_rect = None
+            ctl.overlay.schedule_obs()
+            ctl.canvas.push_obs()
+    return (f"http://127.0.0.1:{OBS.port}/" if OBS is not None else None), ""
+
+
+ICON_PATH = os.path.join(os.path.dirname(os.path.abspath(A.__file__)), "app.ico")   # 跟程式一起的資料檔
+INSTANCE_MUTEX = "BDO-Solare-Overlay-single-instance"
+
+
+def app_icon():
+    """程式圖示（橘色圓點）：桌面捷徑、主視窗、右下角圖示共用。"""
+    if os.path.exists(ICON_PATH):
+        return QIcon(ICON_PATH)
     pm = QPixmap(32, 32)
     pm.fill(Qt.transparent)
     p = QPainter(pm)
@@ -1072,13 +1363,52 @@ def make_tray(app, overlay, canvas):
     p.setPen(Qt.NoPen)
     p.drawEllipse(4, 4, 24, 24)
     p.end()
-    tray = QSystemTrayIcon(QIcon(pm), app)
-    tray.setToolTip(T("tray_tip"))
+    return QIcon(pm)
+
+
+def already_running():
+    """已經有一個在執行：把它的主視窗叫出來，回傳 True（這個就不再開，避免兩個同時偵測、搶連接埠）。"""
+    k32, u32 = ctypes.windll.kernel32, ctypes.windll.user32
+    app_mutex = k32.CreateMutexW(None, False, INSTANCE_MUTEX)
+    if k32.GetLastError() != 183:          # ERROR_ALREADY_EXISTS
+        globals()["_INSTANCE_HANDLE"] = app_mutex   # 程式結束前一直持有
+        return False
+    from solare import i18n
+    for title in {i18n.MSG["mw_title"][0], i18n.MSG["mw_title"][1]}:
+        h = u32.FindWindowW(None, title)
+        if h:
+            u32.ShowWindowAsync(h, 9)       # SW_RESTORE
+            u32.SetForegroundWindow(h)
+            break
+    return True
+
+
+def log_without_console():
+    """用圖示（pythonw）開啟時沒有 cmd：訊息與錯誤寫到 cache/debug/app.log，出問題時才查得到。"""
+    if sys.stdout is not None and sys.stderr is not None:
+        return
+    try:
+        os.makedirs(os.path.join(A.CACHE_DIR, "debug"), exist_ok=True)
+        f = open(os.path.join(A.CACHE_DIR, "debug", "app.log"), "a", encoding="utf-8", buffering=1)
+        import time
+        f.write(f"\n==== {time.strftime('%Y-%m-%d %H:%M:%S')} 啟動 ====\n")
+        sys.stdout = sys.stderr = f
+    except OSError:
+        pass
+
+
+def make_tray(app, ctl):
+    tray = QSystemTrayIcon(app_icon(), app)
+    tray.setToolTip(T("mw_title"))
     menu = QMenu()
-    menu.addAction(QAction(T("tray_toggle"), menu, triggered=lambda: overlay.set_shown(not overlay.shown)))
-    menu.addAction(QAction(T("tray_clear"), menu, triggered=canvas.clear))
+    menu.addAction(QAction(T("tray_open"), menu, triggered=lambda: ctl.mw.open_window()))
+    menu.addAction(QAction(T("tray_toggle"), menu, triggered=ctl.toggle_panel))
+    menu.addAction(QAction(T("tray_clear"), menu, triggered=ctl.clear_canvas))
     menu.addAction(QAction(T("tray_quit"), menu, triggered=app.quit))
     tray.setContextMenu(menu)
+    # 點一下圖示＝開主視窗（右鍵是選單）
+    tray.activated.connect(lambda reason: ctl.mw.open_window()
+                           if reason in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick) else None)
     tray.show()
     return tray
 
@@ -1115,9 +1445,16 @@ def install_console_quit(app):
 
 def main():
     ap = argparse.ArgumentParser(description="索拉雷 Overlay（資料來源：Down Attack）")
-    ap.add_argument("nick", nargs="?", help="你的家族名（第一次需要，之後記在 config.json）")
+    ap.add_argument("nick", nargs="?", help="你的家門名稱（也可以在主視窗「設定」填；記在 config.json）")
     ap.add_argument("--region", help=f"伺服器：{'/'.join(A.REGIONS)}（指定一次後記在 config.json，預設 TW）")
+    ap.add_argument("--selftest", action="store_true", help="自我檢查（打包後確認元件都在），結果寫到 selftest.txt")
     a = ap.parse_args()
+    if a.selftest:
+        from solare import selftest
+        sys.exit(selftest.run())
+    log_without_console()
+    if already_running():
+        return
     cfg = load_config()
     try:
         region = A.set_region(a.region or cfg.get("region"))
@@ -1128,76 +1465,40 @@ def main():
             cfg["my_nick"] = a.nick
         cfg["region"] = region
         save_config(cfg, [k for k in ("my_nick", "region") if k in cfg])
-    nick = cfg.get("my_nick")
     full = A.with_defaults(load_config())   # 補上預設設定欄位，打開 config.json 就知道能調什麼（說明在 config_說明.txt）
     if full != load_config():
         A.write_json(CONFIG_PATH, full, indent=1)
+    cfg = full                              # 主視窗與 overlay 共用這一份
     for w in A.apply_settings(cfg):      # 門檻、提醒開關、顯示語言；填錯的欄位提示後用預設值
         print("[設定]", w, flush=True)
     global EXCLUDE_FROM_CAPTURE
     EXCLUDE_FROM_CAPTURE = not cfg.get("show_in_screenshot", False)
-    if not nick:
-        sys.exit("第一次使用請指定家族名稱：python app.py <你的家族名稱> [--region NA]")
 
+    # 工作列顯示本程式的圖示（不是 Python 的）
+    ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("BDO.SolareOverlay")
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
     app.setFont(QFont("Microsoft JhengHei UI", 10))
-    try:
-        profile = A.load_profile(nick)
-    except A.AdvisorError as e:
-        sys.exit(str(e))
-
-    overlay = Overlay(cfg, profile)
-    thread = QThread()
-    worker = Worker(nick, profile, cfg.get("my_rating"))
-    worker.moveToThread(thread)
-    thread.started.connect(worker.start)
-    worker.status.connect(overlay.on_status)
-    worker.me_summary.connect(overlay.on_me)
-    worker.waiting.connect(overlay.on_waiting)
-    worker.mates_ready.connect(overlay.on_mates)
-    worker.my_rating.connect(overlay.on_my_rating)
-    worker.profile_updated.connect(overlay.on_profile)
-    worker.mate_updated.connect(overlay.on_mate_updated)
-    worker.started.connect(overlay.on_started)
-    worker.left.connect(overlay.on_left)
-    canvas = GameCanvas()   # 唯一一張透明畫布，蓋在遊戲畫面上（像 Epic Pen）
-    canvas.blacklist = overlay.blacklist    # 同一份黑名單：主面板標記後，血條旁也會標「雷」
-    # 注意：偵測執行緒的訊號一律接到主執行緒物件的 slot（不可接一般函式／lambda，
-    # 否則會在偵測執行緒裡操作視窗而卡死）
-    worker.sides_ready.connect(canvas.on_sides)
-    worker.sides_ready.connect(overlay.on_sides)        # 對手列在主面板，可修改名字
-    overlay.refetch_enemy.connect(worker.refetch_enemy)
-    worker.left.connect(canvas.clear)
-    worker.waiting.connect(canvas.clear)
-    worker.game_focus.connect(canvas.set_game_focus)
-    overlay.refetch.connect(worker.refetch)
-    tray = make_tray(app, overlay, canvas)  # 保留參考，否則圖示會消失
-    notifier = TrayNotifier(tray)           # 主執行緒物件：每場結束的通知
-    worker.match_summary.connect(notifier.on_summary)
-    if not A.api_key():
-        tray.showMessage("Solare Overlay", T("tray_no_key"),
-                         QSystemTrayIcon.Warning, 10000)
+    app.setWindowIcon(app_icon())
+    from solare.mainwin import MainWindow
+    ctl = OverlayController(cfg)
+    obs_cfg = cfg.get("obs") or {}
+    if obs_cfg.get("enabled"):
+        url, err = obs_apply(True, int(obs_cfg.get("port", 8765)))
+        print(f"OBS 瀏覽器來源：{url}（只限本機）" if url else f"[設定] {err}", flush=True)
+    tray = make_tray(app, ctl)    # 保留參考，否則圖示會消失
+    ctl.tray = tray
+    mw = MainWindow(cfg, ctl, save_config, lambda on, port: obs_apply(on, port, ctl),
+                    apply_capture_exclusion, me_text,
+                    lambda text: tray.showMessage(T("mw_title"), text, QSystemTrayIcon.Information, 6000))
+    ctl.mw = mw
     install_console_quit(app)
-    # Qt 的 show() 只在這裡、偵測執行緒啟動前呼叫一次；之後主面板用 ShowWindowAsync 切換、
-    # 畫布只重畫內容（Qt 的 show()/hide() 會同步等其他執行緒，和偵測執行緒死結過）
-    from solare import capture
-    h = capture.find_bdo_window()
-    if h:
-        x, y, w, hh = capture.client_rect_screen(h)
-    else:
-        g = app.primaryScreen().geometry()
-        x, y, w, hh = g.x(), g.y(), g.width(), g.height()
-    canvas.setGeometry(x, y, w, hh)
-    canvas.show()                 # 透明、滑鼠點穿、沒資料時什麼都不畫
-    overlay.show()
-    overlay.set_shown(False)
-    thread.start()
+    mw.open_window()      # 先開主視窗；在首頁按「開啟 overlay」才開始偵測
 
     code = app.exec()
-    QMetaObject.invokeMethod(worker, "stop", Qt.BlockingQueuedConnection)
-    thread.quit()
-    thread.wait(3000)
+    ctl.stop(wait=True)
+    if OBS is not None:
+        OBS.stop()
     sys.exit(code)
 
 

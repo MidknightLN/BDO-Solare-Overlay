@@ -1,8 +1,8 @@
 """分析某位隊友：你跟他同隊的所有場次（贏／輸時他和你的表現），以及他自己近期的平均。資料來源：Down Attack。
 
 用法（專案根目錄）：
-  .venv\\Scripts\\python.exe -m tools.player_review 隊友名字            # 預設用 config.json 的家族名
-  .venv\\Scripts\\python.exe -m tools.player_review 隊友名字 --me 你的家族名
+  .venv\\Scripts\\python.exe -m tools.player_review 隊友名字            # 預設用 config.json 的家門名稱
+  .venv\\Scripts\\python.exe -m tools.player_review 隊友名字 --me 你的家門名稱
 
 查詢次數：你的場次用本機快取（只抓新場次，通常 1 次）＋ 他的近 20 場（1 次），共約 2 次。
 用途：判斷某人是「真的雷」還是「剛好那場失常」，決定要不要加進黑名單。
@@ -35,13 +35,13 @@ def line(p):
 def main():
     ap = argparse.ArgumentParser(description="分析某位隊友（資料來源：Down Attack）")
     ap.add_argument("target", help="隊友名字")
-    ap.add_argument("--me", default=default_nick(), help="你的家族名（預設讀 config.json）")
+    ap.add_argument("--me", default=default_nick(), help="你的家門名稱（預設讀 config.json）")
     ap.add_argument("--detail", type=int, default=2, help="列出最近幾場的完整雙方數據")
     ap.add_argument("--region", default=None, help=f"伺服器：{'/'.join(A.REGIONS)}（預設讀 config.json，沒有就 TW）")
     a = ap.parse_args()
     A.set_region(a.region or A.config_region())
     if not a.me:
-        raise SystemExit("請用 --me 指定你的家族名")
+        raise SystemExit("請用 --me 指定你的家門名稱")
 
     ms, _ = H.update(a.me, 600)
     rows = []

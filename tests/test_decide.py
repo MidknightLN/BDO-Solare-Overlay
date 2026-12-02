@@ -55,7 +55,14 @@ def test_class_adj_is_reference_only():
     assert any("相性" in s and "（參考）" in s for s in log)
 
 
-def test_recent_wr_both_low_reminds():
+def test_recent_wr_off_by_default():
+    v, log = decide(PROFILE, 1550, [mate("A", 0, 1, wr=0.30), mate("B", 0, 1, wr=0.35)], [1500, 1500])
+    assert v == "打" and not any("近期勝率" in s for s in log)
+
+
+def test_recent_wr_both_low_reminds(monkeypatch):
+    from solare import advisor
+    monkeypatch.setitem(advisor.HINTS, "recent_wr", True)
     v, log = decide(PROFILE, 1550, [mate("A", 0, 1, wr=0.30), mate("B", 0, 1, wr=0.35)], [1500, 1500])
     assert v == "退出" and any("近期勝率偏低" in s for s in log)
 
@@ -64,6 +71,7 @@ def test_class_score_switch(monkeypatch):
     # 開關打開時恢復計分：女巫相性 -1 + 近期勝率低 -1 = -2
     from solare import advisor
     monkeypatch.setitem(advisor.RULES, "class_score", True)
+    monkeypatch.setitem(advisor.HINTS, "recent_wr", True)
     v, log = decide(PROFILE, 1550, [mate("A", 31, 1, wr=0.30), mate("B", 0, 1)], [1500, 1500])
     assert v == "退出" and any("相性不佳" in s for s in log)
 

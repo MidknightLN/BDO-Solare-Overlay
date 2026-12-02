@@ -48,7 +48,7 @@ def test_my_rating_api_fallback_only_when_missing(monkeypatch):
 
 
 def test_refetch_enemy_keeps_icon_class(monkeypatch):
-    # 開打後修改對手名字：重查這個人，職業仍以隊伍欄圖示為準，重新送出雙方資料（畫布與主面板更新）
+    # 開打後修改對手名字：重查這個人，職業仍以隊伍欄圖示為準，重新送出雙方資料（畫布與懸浮面板更新）
     import app
     w = app.Worker("me", {"rating": 1600})
     w._log_event = lambda text: None

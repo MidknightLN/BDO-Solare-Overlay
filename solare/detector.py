@@ -113,7 +113,7 @@ def is_waiting(center_img):
 
 def _find_panel_header(search_img, my_nick=None, layout=None, origin=(0, 0)):
     """在搜尋區塊中找語音面板標題「索拉雷競技場」，回傳標題左下角 (x, y) 像素位置；找不到 None。
-    找不到標題時（其他語言、標題沒讀到）改找自己的家族名：語音面板第一個就是自己，從名字位置推回標題位置。"""
+    找不到標題時（其他語言、標題沒讀到）改找自己的家門名稱：語音面板第一個就是自己，從名字位置推回標題位置。"""
     lines = ocr_lines(search_img)
     for text, (x1, _, _, y2) in lines:
         if any(k in text for k in _keys("voice_panel", PANEL_KEYS)):
@@ -204,6 +204,7 @@ TRAILING_JUNK = re.compile(r"[\-_|.。,·•~]+[一\-_|~]*$")
 
 
 DIGIT_IN_WORD = re.compile(r"(?<=[A-Za-z])0(?=[A-Za-z])")
+BAR_IN_WORD = re.compile(r"(?<=[A-Za-z])\|(?=[A-Za-z])")     # OCR 常把小寫 l 讀成 |（BlueWolf → B|ueWo|f）
 
 
 def clean_name(name):
@@ -211,7 +212,7 @@ def clean_name(name):
     - 羅馬數字字元 → 英文字母（WXYYTⅡ → WXYYTII）
     - 夾在英文字母中間的 0 → O（Tek0WzW → TekOWzW；API 名字不分大小寫，等同 TekoWzW）
     - 去掉結尾雜訊（東南西北-一 → 東南西北）"""
-    name = DIGIT_IN_WORD.sub("O", name.translate(ROMAN))
+    name = BAR_IN_WORD.sub("l", DIGIT_IN_WORD.sub("O", name.translate(ROMAN)))
     return TRAILING_JUNK.sub("", name).strip()
 
 

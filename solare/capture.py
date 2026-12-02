@@ -15,6 +15,7 @@ import win32ui
 
 PROCESS_NAME = "blackdesert64.exe"
 _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+ALLOW_FG = set()   # 在前景時照常偵測的本程式視窗（overlay 懸浮面板、畫布；開啟 overlay 時登記）
 
 # 4K + 縮放時不設 DPI aware 會截到縮放後的錯誤尺寸；模組載入時設一次即可
 ctypes.windll.user32.SetProcessDPIAware()
@@ -59,12 +60,17 @@ def is_window_alive(hwnd):
 def is_usable(hwnd):
     """遊戲在前景且未最小化才截圖：螢幕拷貝只截得到可見畫面，
     不在前景時也正好不做事（省資源）。
-    例外：前景是本程式自己的 overlay（使用者在改隊友職業）也繼續偵測——
-    overlay 設了不出現在截圖裡，拷貝到的仍是遊戲畫面。"""
+    例外：前景是 overlay 的懸浮面板或畫布（使用者在改隊友職業、名字，含下拉選單）也繼續偵測——
+    它們設了不出現在截圖裡，拷貝到的仍是遊戲畫面。主視窗在前景時暫停（它可能蓋住遊戲、被當成遊戲畫面讀）。"""
     if not is_window_alive(hwnd) or win32gui.IsIconic(hwnd):
         return False
     fg = win32gui.GetForegroundWindow()
-    return fg == hwnd or (fg and win32process.GetWindowThreadProcessId(fg)[1] == os.getpid())
+    if fg == hwnd:
+        return True
+    if not fg or win32process.GetWindowThreadProcessId(fg)[1] != os.getpid():
+        return False
+    root = ctypes.windll.user32.GetAncestor(fg, 3)      # GA_ROOTOWNER：下拉選單算它所屬的懸浮面板
+    return fg in ALLOW_FG or root in ALLOW_FG
 
 
 def client_size(hwnd):

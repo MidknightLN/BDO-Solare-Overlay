@@ -61,8 +61,8 @@ def test_start_after_two_misses(monkeypatch):
 
 
 def test_closing_voice_panel_is_not_start(monkeypatch):
-    # 使用者回報（2026-12-01 00:52）：關掉語音頻道時等待文字讀不到，被誤判開打、主面板被收起。
-    # 隊伍欄沒出現就不算開打，繼續等待（主面板留著）
+    # 使用者回報（2026-12-01 00:52）：關掉語音頻道時等待文字讀不到，被誤判開打、懸浮面板被收起。
+    # 隊伍欄沒出現就不算開打，繼續等待（懸浮面板留著）
     frames = [W, W] + [{"wait": False}] * 8 + [W]
     ev = Script(monkeypatch, frames).run(d.MatchTracker("me"))
     assert "started" not in kinds(ev)

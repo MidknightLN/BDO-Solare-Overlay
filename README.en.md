@@ -59,7 +59,7 @@ Detection runs only while **the game is in the foreground** (it pauses when you 
 | Stage | How it is detected | Frequency / cost |
 |---|---|---|
 | Idle (outside a match) | Only checks the **red/blue score bar** at the top of the screen (pure pixels, ~1 ms); reads your own rating while the Solare panel is open | Once per second; the panel is checked every 3 s (~5 ms) |
-| Waiting to enter | "**正在等待其他參加者入場**" (waiting for other participants) appears at top center; if that text can't be read (other languages, covered), **the score bar is visible but neither team panel has appeared** also counts → the main panel pops up | — |
+| Waiting to enter | "**正在等待其他參加者入場**" (waiting for other participants) appears at top center; if that text can't be read (other languages, covered), **the score bar is visible but neither team panel has appeared** also counts → the floating panel pops up | — |
 | Reading teammates | Finds the "索拉雷競技場" (Solare Arena) header of the voice panel at the top right (or, if not found, **your own family name**, which is always first in the voice panel) and reads the names below it (two passes: original image and white-text-only) | **Every 0.4 s** while waiting and before both teammates are found; back to once per second afterwards |
 | Match start | The waiting text disappears **and both side team panels appear** (merely failing to read the waiting text does not count as a start) | Reads the team panels about 3 times, then stops |
 | Leaving | **The server name at the top right changes** from the arena server recorded on entry (e.g. normally "巴雷諾斯-3", in the arena "馬羅尼-2") on 2 consecutive reads, or **the game window is closed** (closing the game is how you leave). If the server can't be read, the score bar is used instead: missing for 8 consecutive seconds (30 seconds when the server is readable) | Top right read every 2 s while waiting / in a match (~40 ms) |
@@ -73,6 +73,21 @@ Detection runs only while **the game is in the foreground** (it pauses when you 
 ---
 
 ## Installation / Usage
+
+### 0. Players: download the exe (no Python needed)
+
+1. Download `SolareOverlay-<version>.zip` from the GitHub **Releases** page and unzip it anywhere
+2. Double-click **SolareOverlay.exe** (if Windows shows "Windows protected your PC", click "More info" → "Run anyway")
+3. It opens on Settings the first time: fill in server, family name and API key (see 1-2), click "Test connection" → "Save", then click "Start overlay" on Home
+   - The first start downloads your season's matches to build your profile (about 15 seconds) and opens Match analysis → Rule effects
+
+- The settings file `config.json` and the records in `cache\` are created next to the exe; to update, copy the new folder over the old one and your settings and records are kept
+- Program messages and errors go to `cache\debug\app.log`
+- "1. Installation" below is for running from source (developers)
+
+**Packaging (developers, for a new release)**: first run `.venv\Scripts\python.exe -m pip install pyinstaller` once, then `.venv\Scripts\python.exe -m tools.build_exe` → `dist\SolareOverlay-<version>.zip`.
+It runs the exe's self-check automatically (`SolareOverlay.exe --selftest`, results in `selftest.txt`) and only creates the zip if it passes; the package contains no personal data.
+For your own daily use just run from source (desktop shortcut); code changes don't need repackaging.
 
 ### 1. Installation
 
@@ -89,16 +104,14 @@ py -3.9 -m venv .venv
 
 #### 1-2 Set the Down Attack API key
 
-Run once in cmd (persists afterwards):
+Create a key on the Down Attack developer page (starts with `da_live_`), paste it on the main window's Settings page, click "Test connection", then "Save" (see 2-1).
 
-```
-setx DA_API_KEY "da_live_your_key"
-```
-
-- Keep the key **in the environment variable only**; never write it into any file
-- The program reads the environment variable first and falls back to the Windows user settings, so a cmd window opened before `setx` also works
+- The key is stored in `config.json` in the program folder (`api_key` field); to change it, paste the new key on Settings and save
+- `config.json` is never uploaded (excluded by `.gitignore`) and "Export diagnostics" leaves the key out; **don't send `config.json` to anyone**
 
 #### 1-3 Build your profile (class compatibility)
+
+The first time you click "Start overlay" in the main window, the program downloads your season's matches and builds your profile automatically (about 15 seconds); no command needed. Use the command below only to add reference players or a rating filter:
 
 ```
 .venv\Scripts\python.exe -m solare.advisor profile YourFamilyName --games 600 --min-rating 1350 --ref RefPlayerA --ref RefPlayerB
@@ -123,45 +136,62 @@ The class icon fingerprint file `solare/icon_fingerprints.json` ships with the p
 
 #### 2-1 Start
 
-Open a cmd window:
+**Double-click the "索拉雷 Overlay" icon on your desktop.** Create the shortcut first (once; again if you move the project folder):
 
 ```
 cd /d <project folder>
-.venv\Scripts\python.exe app.py
+.venv\Scripts\python.exe -m tools.make_shortcut
 ```
 
-- The first time, add your family name: `app.py YourFamilyName` (it is saved to `config.json` afterwards)
-- Servers other than TW: `app.py YourFamilyName --region NA`. The server is also saved to `config.json`, so afterwards just run `app.py`
+- Starting from the icon shows no cmd window; messages and errors go to `cache/debug/app.log`
+- Clicking the icon while the program is already running just brings up its main window instead of starting a second copy
+- You can still start from cmd: `.venv\Scripts\python.exe app.py` (messages appear in cmd)
+
+The **main window** opens (menu on the left):
+
+| Page | Contents |
+|---|---|
+| Home | "Start overlay / Stop overlay" button, "Show / hide floating panel" and "Clear canvas (HP-bar info)" (available while the overlay runs), current state (watching / entered / in match), your rating and today's record, API calls left today |
+| Settings | Server, family name, display language, when clicking X (ask / minimize to tray / quit), API key ("Test connection" looks yourself up once to check the key, server and family name) |
+| Reminders | On/off switch and threshold for each reminder, applied as soon as you click Save; "Restore defaults" |
+| Match analysis | **Rule effects**: from your own record, how your win rate changes when each rule applies (rating gap, zero grabs, 6th+ game of a session, lost the previous two, opponents with 2+ more grabs, three opponent grabs), marked effective / no effect / too few games; whether to be reminded is up to you on the Reminders page (this tab opens automatically after your profile is first built); "Sync my matches"; filter by class, rating before the match and date; overview and rating chart; win-rate comparison by teammate class and opponent class (all classes listed, with classes you've never met filled in from big data; with a "Big data" column from the top-ranked players' compatibility table **for the server chosen in Settings**, which your numbers lean on when you have few games; only TW has a table so far, other servers show "none yet" and use only your own record), zero grabs and session length (game number within a session). Computed from your local records; only syncing uses the API (usually 1 call) |
+| Streaming | OBS browser source switch, port, copy URL (see 3-6) |
+| About | Version, report a problem, export diagnostics |
+
+- First run: the main window opens on Settings. Fill in server, family name and API key, click Save, then click "Start overlay" on Home
 - Available servers: `TW` (default), `NA`, `EU`, `KR`, `JP`, `SA`, `ASIA`, `RU`, `TR`
-- Nothing appears on screen at startup except an **orange dot** in the taskbar tray = monitoring
-- cmd shows: `索拉雷 Overlay 監看中…  結束：按 Ctrl+C，或輸入 q 再按 Enter` (monitoring… quit with Ctrl+C, or type q and press Enter)
-- If no API key is found at startup, a tray notification pops up
+- Detection starts only after you click "Start overlay"; the **orange dot** in the taskbar tray is always there
+- Stop the overlay before changing server or family name; the display language applies after a restart
+- **Clicking the main window's X**: follows "When clicking X" on Settings: ask every time (default, with "Remember my choice"), minimize to the orange dot (detection continues; click the dot to reopen), or quit
+- The main window can be resized freely; scroll bars appear when the content doesn't fit
+- You can also set the family name and server from the command line: `app.py YourFamilyName --region NA` (saved to `config.json`)
 
 #### 2-2 Recommended order
 
 1. After entering the game, **open the Solare panel once** (keep it open for 3+ seconds) → the program reads your current rating (used by the rating-gap rule)
-2. Queue up → the main panel pops up while waiting to enter; a verdict appears about 1–2 seconds after a teammate joins the voice channel
+2. Queue up → the floating panel pops up while waiting to enter; a verdict appears about 1–2 seconds after a teammate joins the voice channel
 3. Decide for yourself based on the reminders:
-   - **Play**: after the match starts, info for both teams appears next to the HP bars, and after 5 seconds the main panel **collapses to one line** (number of opponents and how many weren't found); click "展開 ▾" (Expand) to restore it. It hides after you leave the arena
+   - **Play**: after the match starts, info for both teams appears next to the HP bars, and after 5 seconds the floating panel **collapses to one line** (number of opponents and how many weren't found); click "展開 ▾" (Expand) to restore it. It hides after you leave the arena
    - **Leave**: just **close the game**; the program records the match as "left"
 4. About 8 seconds after the match ends and you leave the arena, the HP-bar info disappears and a tray notification shows the query count; your compatibility is then recalculated automatically
 
 #### 2-3 Quit
 
-- Press **Ctrl+C** in cmd, or type **q** and press Enter
-- Or right-click the orange dot → "結束" (Quit)
+- Right-click the orange dot → "Quit"
+- Or press **Ctrl+C** in cmd, or type **q** and press Enter
 
 #### 2-4 Orange-dot right-click menu
 
 | Item | Action |
 |---|---|
-| 顯示／隱藏 (Show / Hide) | Manually open or hide the main panel |
-| 清除畫布 (Clear canvas) | Manually clear the HP-bar info if it did not disappear by itself |
+| Open main window | Open the main window (clicking the dot also works) |
+| Show / hide floating panel | Manually open or hide the floating panel (also on the main window's Home page) |
+| Clear canvas (HP-bar info) | Manually clear the HP-bar info if it did not disappear by itself (also on the main window's Home page) |
 | 結束 (Quit) | Exit the program |
 
 ### 3. Screens and controls
 
-#### 3-1 Main panel (while waiting to enter)
+#### 3-1 Floating panel (while waiting to enter)
 
 ```
 我 YourFamilyName 羽士(覺) 1550 分｜近 20 場 55%（11 勝 9 敗）｜今日 12 戰 6 勝 +24｜目前 3 連敗
@@ -184,11 +214,11 @@ cd /d <project folder>
 - The **reasons** are listed below (which rule fired, points added or subtracted)
 - With only one teammate known, the verdict is marked "（暫定）" (provisional) and updates when the second joins the voice channel
 - Query failures are shown in red with the reason
-- One row per teammate: name, class, awakening/succession, grab count, rating, how often they play that class, recent win rate on that class, win rate over the last 20 matches
-- The main panel can be dragged; its position is remembered
-- Closing the in-game voice panel does **not** close the main panel (the match only counts as started once the team panels appear)
+- One row per teammate: name, class, awakening/succession, grab count, rating, how often they play that class, recent win rate on that class, win rate over the last 20 matches, **compatibility** (your win-rate difference with this class as a teammate; leans on the big-data table when you have few games, and uses it directly for classes you've never teamed with)
+- The floating panel can be dragged; its position is remembered
+- Closing the in-game voice panel does **not** close the floating panel (the match only counts as started once the team panels appear)
 
-> **Whether leaving after entering costs rating or accumulates a desertion penalty is not confirmed yet.** Use your own judgment.
+> Leaving before the opponents' info (the team panels at match start) appears **costs no rating**; once it appears you can no longer leave.
 
 #### 3-2 Manual corrections
 
@@ -200,7 +230,9 @@ cd /d <project folder>
 
 - **Only Enter triggers a query**; leaving the box does not submit (prevents WASD movement keys from being typed in and treated as a name)
 - After Enter, **keyboard focus returns to the game automatically**
-- Corrected names are remembered: if OCR reads the original misspelling again, it is replaced with your correction and not re-queried
+- Corrected names are **remembered permanently**: if OCR reads the original misspelling again, it is replaced with your correction
+- **Players you've met are remembered**: teammates and opponents from your match history, plus anyone looked up. If a name read by OCR looks like someone you've met (one or two leading characters missing, or one character wrong), that player is queried first. This compensates for characters Windows OCR can't recognize (e.g. "泠")
+- **Misread names are learned after each match**: the names read on entry are compared with that match's record (e.g. "月星可" was really "泠月星河"), so next time the right player is queried directly; no API cost
 - A manually chosen class is kept even after the second teammate appears and the list refreshes
 
 #### 3-3 Blacklist
@@ -229,13 +261,13 @@ cd /d <project folder>
 - Each HP-bar row only ever shows one line of info (different spellings read for the same row count as the same person)
 - Players not found show their name and "查無紀錄" (no record); blacklisted players get a red "雷"
 - **Your own row** is shown too (marked with a green "我" (me)): the rating comes from the in-game panel, class and win rate from the local match cache, **with no API query**
-- **Opponent hints**: an opponent 150+ points above you → "⚠ 比你高 …" (… above you), and your lowest-rated teammate is marked "注意保護" (protect); an opponent 150+ points below you → "比你低 …，可優先針對" (… below you, focus target). Threshold `opp_gap`; can be turned off in the settings
+- **Opponent hints**: an opponent 150+ points above you → "⚠ 比你高 …" (… above you), and the lowest-rated player on your team (including you) is marked: a teammate gets "注意保護" (protect), you get "注意自保" (stay safe); an opponent 150+ points below you → "比你低 …，可優先針對" (… below you, focus target). Threshold `opp_gap`; can be turned off in the settings
 - With `hint_language` set to `en`, all of these texts are shown in English
 - Hidden while the game is in the background and shown again when you switch back; cleared after the match
 
 #### 3-5 Settings (config.json)
 
-`config.json` lives in the project folder and is created automatically with the default settings filled in (you can also copy the example `config.example.json` to `config.json` and edit it); a short description of each field is in `config_說明.txt` (Traditional Chinese) in the same folder and in the table below. You can adjust the fields below (all optional; omitted fields use the defaults):
+Reminder switches and thresholds can be changed on the main window's Reminders page. `config.json` lives in the project folder and is created automatically with the default settings filled in (you can also copy the example `config.example.json` to `config.json` and edit it); a short description of each field is in `config_說明.txt` (Traditional Chinese) in the same folder and in the table below. You can adjust the fields below (all optional; omitted fields use the defaults):
 
 ```json
 {
@@ -244,7 +276,7 @@ cd /d <project folder>
  "hint_language": "en",
  "rules": {"rating_gap_hard": 150, "opp_gap": 150, "zero_grab_remind": -0.05},
  "hints": {"blacklist": true, "rating_gap": true, "zero_grab": true,
-           "recent_wr": true, "opp_high": true, "opp_low": true},
+           "recent_wr": false, "opp_high": true, "opp_low": true},
  "blacklist": ["PlayerA"],
  "show_in_screenshot": false
 }
@@ -255,12 +287,42 @@ cd /d <project folder>
 | `region` | Server: TW, NA, EU, KR, JP, SA, ASIA, RU, TR |
 | `hint_language` | Overlay display language: `zh-TW` or `en` (reminders, reasons, class names, HP-bar info, menus) |
 | `rules` | Thresholds, e.g. `rating_gap_hard` (how far below you a teammate must be to trigger a reminder), `opp_gap` (how far above/below you an opponent must be to show a hint), `zero_grab_remind` (how low your zero-grab effect must be to remind). Full list: `RULES` in `solare/advisor.py` |
-| `hints` | On/off per reminder: `blacklist`, `rating_gap`, `zero_grab`, `recent_wr` (recent win rate), `opp_high` (opponent much higher, including "protect"), `opp_low` (opponent much lower) |
-| `blacklist` | Blacklist (clicking "標記"/"Mark" on the main panel also writes here) |
+| `hints` | On/off per reminder: `blacklist`, `rating_gap`, `zero_grab`, `recent_wr` (recent win rate), `opp_high` (opponent much higher, including "protect" / "stay safe"), `opp_low` (opponent much lower) |
+| `blacklist` | Blacklist (clicking "標記"/"Mark" on the floating panel also writes here) |
 | `show_in_screenshot` | When `true`, the overlay appears in screenshots (for bug reports); keep it `false` normally |
+| `obs` | OBS streaming: `enabled` (default `false`), `port` (default 8765); see "3-6 OBS streaming" |
 
 - Invalid values (text where a number is expected, a switch that isn't true/false, unknown fields) print a `[設定] …` notice in cmd at startup and fall back to the defaults
 - You can edit it while the program is running: when the program saves, it only updates the fields it changed itself (rating, panel position, blacklist) and keeps your manual edits; thresholds, switches, and language take effect after a restart
+
+#### 3-6 OBS streaming
+
+The overlay windows are excluded from capture (so they never block detection), which means OBS "Game Capture" can't see them. For streaming, use a **Browser source** instead: it shows the same content you see (floating panel + HP-bar info) and lines up with the game automatically.
+
+**Setup**
+
+1. On the main window's Streaming page, tick "Enable OBS browser source" → "Apply" (takes effect immediately), then "Copy URL"; or set `obs.enabled` to `true` in `config.json` and restart the program
+2. In OBS, add a "Browser" source: URL `http://127.0.0.1:8765/`, width/height = **your game resolution** (e.g. 2560×1369)
+3. Put it above the game capture and right-click "Transform → Fit to screen" (or make it the same size and position as the game capture)
+4. No further adjustment needed: moving the floating panel, collapsing it, and the HP-bar info appearing or disappearing all update on stream (within ~0.5 s)
+
+**Check the connection** (no OBS needed; open these in any browser)
+
+| URL | You should see |
+|---|---|
+| `http://127.0.0.1:8765/state` | `"panel": {"version": 1 or more, "x": …, "y": …, "w": …}`: the floating panel has been sent (position as a fraction of the game screen) |
+| `http://127.0.0.1:8765/panel.png` | An image of the floating panel |
+| `http://127.0.0.1:8765/canvas.png` | The HP-bar info (only after a match starts) |
+
+- `version` stays `0` and `panel.png` returns 404: the overlay hasn't found the game screen yet. Make sure the game is on screen (not minimized, loading, or hidden in the tray); it is sent automatically within ~2 s once found
+- `visible: false`: the floating panel is currently hidden (not queuing or in a match), so it doesn't show on stream either; this is normal. It turns `true` when you queue for Solare and the panel appears
+- Live test: queue for Solare → when the floating panel appears, it should appear in the same spot in the OBS preview → drag it and collapse it, and check the stream follows → after the match starts, check the HP-bar info appears
+
+**Notes**
+
+- Local only (127.0.0.1); other computers can't connect
+- If the port is taken, change `obs.port` (e.g. 8766) and update the OBS URL to match
+- When the game is in the background the HP-bar info hides on your screen, but it stays on stream
 
 ### 4. Analyze your class compatibility
 
@@ -373,7 +435,7 @@ Example:
 Limitations:
 - Matches you left never appear in the API, so they **only accumulate in the local log from when you started using the overlay**
 - The backtest does not include the "teammate's last-20 win rate" rule or the blacklist
-- Assumes "leaving after entering costs nothing" (not confirmed)
+- "Leave" means leaving before the opponents' info appears, which costs no rating
 
 ### 6. Analyze a teammate
 
@@ -403,7 +465,7 @@ About 2 requests (your matches come from the local cache). Output:
 
 - The top also lists **full stats for all 6 players** in the most recent matches (kills, deaths, CC, damage dealt, damage taken, rating)
 - A just-finished match may take 20–30 minutes to appear in the API
-- Convinced they are bad → click "標記" on the main panel next time you meet them
+- Convinced they are bad → click "標記" on the floating panel next time you meet them
 
 ### 7. Decision rules
 
@@ -415,7 +477,7 @@ About 2 requests (your matches come from the local cache). Output:
    - Not applied when a teammate's class is unknown
 2. **A teammate is 150+ points below you** (regardless of how high their rating is) → "當前隊友分數落差較大，需小心". Your rating comes from the in-game Solare panel, falling back to your profile, and to one API query if neither has it
 
-#### Scored rules (total ≤ −2 → "當前隊友近期勝率偏低，需小心", teammates' recent win rate is low)
+#### Scored rules (total ≤ −2 → "當前隊友近期勝率偏低，需小心", teammates' recent win rate is low; off by default, turn it on in Reminders)
 
 | Item | Points |
 |---|---|
@@ -448,7 +510,7 @@ About 2 requests (your matches come from the local cache). Output:
 
 | Path | Contents |
 |---|---|
-| `app.py` | Overlay main program (main panel, HP-bar canvas, tray icon) |
+| `app.py` | Overlay main program (floating panel, HP-bar canvas, tray icon) |
 | `solare/advisor.py` | Decision rules, class / grab tables, API, profile (also a CLI: `profile` / `classes` / `check`) |
 | `solare/detector.py` | Screen detection (score bar, waiting text, voice panel, team panels, Solare panel rating) |
 | `solare/session.py` | Name verification, queries, blacklist, compatibility recalculation, decision log |
@@ -459,11 +521,22 @@ About 2 requests (your matches come from the local cache). Output:
 | `tools/record_samples.py` | Record game-screen samples (for calibrating detection regions; saved to `samples/`) |
 | `tools/replay_samples.py` | Replay the detection flow on samples |
 | `tools/build_icon_fingerprints.py` | Build class icon fingerprints from old screenshots |
+| `tools/build_class_matrix.py` | (Developer tool) Fetches records of top-ranked players per class and builds the class-vs-class compatibility table `solare/class_matrix_<server>.json` (statistics only, shipped with the program) |
 | `solare/icons.py` | Class icon recognition and learning |
 | `solare/i18n.py` | Display text (Traditional Chinese / English) and English class names |
 | `solare/layout.py` | Automatic calibration: derives every detection region from screen size and UI scale |
+| `solare/mainwin.py` | Main window (Home, Settings, Reminders, Match analysis, Streaming, About) |
+| `solare/app.ico` | Program icon (desktop shortcut, main window, tray dot) |
+| `tools/make_shortcut.py` | Creates the desktop shortcut |
+| `tools/build_exe.py` | Packages the exe (with self-check and zip) |
+| `solare/selftest.py` | Self-check (`--selftest`) |
+| `solare/bulk.py` | Bulk backtest data fetching (class rankings, player matches) |
+| `solare/backtest.py` | Bulk backtest calculations and reports |
+| `solare/analysis.py` | Match analysis calculations (filters, overview, class tables, zero grabs, sessions) |
+| `solare/obs.py` | Local web page for OBS streaming (Browser source) |
+| `solare/names.py` | Players you've met and misread-name mappings (fast matching of OCR names) |
 | `solare/icon_fingerprints.json` | Class icon fingerprints (team panel `side`, voice panel `voice`; numbers only, not images) |
-| `config.json` | Family name, server, display language, thresholds and reminder switches, main panel position, rating read from the game, blacklist (see "3-5 Settings") |
+| `config.json` | Family name, server, display language, thresholds and reminder switches, floating panel position, rating read from the game, blacklist (see "3-5 Settings") |
 | `config_說明.txt` | Short description of each `config.json` field (Traditional Chinese) |
 | `config.example.json` | Example settings file (defaults, no personal data) |
 | `cache/profile_<server>_<name>.json` | Profile (class compatibility, zero-grab effect) |
@@ -471,11 +544,12 @@ About 2 requests (your matches come from the local cache). Output:
 | `cache/decisions.jsonl` | Per-match verdicts, query counts, recalculation log |
 | `cache/debug/` | OCR debug captures, `ocr.txt`, `events.txt` |
 | `cache/icons/` | Personal class icon samples (fingerprints, at most 40 per class) |
+| `cache/names_<server>.json` | Players you've met (name and last-seen date only), OCR misread mappings; used to fix misread names, no ratings or match data, never uploaded |
 
 Tests: `.venv\Scripts\python.exe -m pytest -q tests`
 
 `.gitignore` excludes personal data: `config.json` (family name, blacklist), `cache/` (matches, decision log, debug captures), `samples/` (game screens), and `.venv/`.
-The API key lives only in the environment variable, never in a file.
+The API key is stored in `config.json` (never uploaded).
 
 ---
 
@@ -483,13 +557,13 @@ The API key lives only in the environment variable, never in a file.
 
 ### Known limitations
 
-- Whether leaving after entering costs rating or accumulates a desertion penalty: **not confirmed**
 - **Game clients in other languages**: waiting, reading teammates, match start, and leaving are all detected without relying on text (verified by replaying with the Chinese keywords switched off); only reading your own rating from the Solare panel needs its title text, which you can add for your language under `keywords` in `config.json` (otherwise one API query is used)
 - The analysis tools and profile building accept `--region`; without it they use `region` from `config.json` (TW if unset)
 - Class code 17 = 莎亦 is inferred from API data
 - Other aspect ratios (4:3, 16:10, 5:4) follow the same rules but haven't been verified on real screens; with a very small UI (e.g. 1280×720 at 50%) the text may be too small for reliable OCR
 - With multiple monitors at different scaling, the HP-bar info may be offset
 - A just-finished match may take 20–30 minutes to appear in the API
+- Dates of early-season matches from the API are unreliable (some are recorded with a later date), so the match-analysis chart uses match order; date filters and session stats may be off for that period
 - Voice-panel icon fingerprints start out sparse; unrecognized icons fall back to recent records, and each match adds more
 - Down Attack sits behind Cloudflare, which blocks Python's default User-Agent; the program sends `BDO-Solare-Overlay/0.1`
 
@@ -497,11 +571,11 @@ The API key lives only in the environment variable, never in a file.
 
 | Problem | Cause / fix |
 |---|---|
-| No rating or grab info for anyone, and the main panel says "查詢失敗" (query failed) in red | API key not set correctly → see "1-2" under Installation |
-| Name misread, player not found | Edit the name on the main panel and press Enter |
+| No rating or grab info for anyone, and the floating panel says "查詢失敗" (query failed) in red | API key not set correctly → see "1-2" under Installation |
+| Name misread, player not found | Edit the name on the floating panel and press Enter |
 | A teammate joined voice late and was missed | The program keeps reading until the match starts; enter the name manually if it is still missing |
-| Cannot type in the main panel | Click the name box first; press Enter when done (focus returns to the game automatically) |
-| HP-bar info does not disappear | The game must be in the foreground when the match ends (it clears about 8 s after leaving); or right-click the orange dot → "清除畫布" (Clear canvas) |
+| Cannot type in the floating panel | Click the name box first; press Enter when done (focus returns to the game automatically) |
+| HP-bar info does not disappear | The game must be in the foreground when the match ends (it clears about 8 s after leaving); or click "Clear canvas" on the main window's Home page (also in the orange dot's right-click menu) |
 | HP-bar info is misplaced | After changing resolution or UI size, calibration happens automatically once the score bar is seen on entry; if it's still off, please report it (with a screenshot and the resolution / uiScale from `GameOption.txt`) |
 | Screenshots don't capture the overlay | The overlay is excluded from capture by default (so it never blocks detection). To report a problem, set `"show_in_screenshot": true` in `config.json`, restart, and capture with **Win + Shift + S**; set it back to `false` afterwards |
 | Want to know which step didn't trigger | Check `cache/debug/events.txt` (times of entering, match start, leaving, focus changes, game closed, manual queries) |

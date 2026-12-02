@@ -1,14 +1,16 @@
 {
- "my_nick": "你的家族名",
+ "my_nick": "你的家門名稱",
+ "api_key": "",
  "blacklist": [],
  "show_in_screenshot": false,
  "region": "TW",
  "hint_language": "zh-TW",
+ "close_action": "ask",
  "hints": {
   "blacklist": true,
   "rating_gap": true,
   "zero_grab": true,
-  "recent_wr": true,
+  "recent_wr": false,
   "opp_high": true,
   "opp_low": true
  },
@@ -18,5 +20,9 @@
   "zero_grab_remind": -0.05,
   "recent_low": 0.4,
   "class_score": false
+ },
+ "obs": {
+  "enabled": false,
+  "port": 8765
  }
 }

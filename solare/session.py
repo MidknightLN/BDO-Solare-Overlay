@@ -102,6 +102,8 @@ def lookup(nick, known, progress=lambda msg: None, try_confusable=True):
         card["verified"] = False
     else:
         card, rating = card_from_player(d)
+        from solare import names
+        names.remember_seen([card["nick"]])      # 記住遇過的人（之後 OCR 讀錯可以快速比對）
     known.append((card, rating))
     return card, rating
 
@@ -226,6 +228,22 @@ def refresh_profile(profile):
     return new
 
 
+def compat_value(profile, cls, branch):
+    """你（目前職業）跟這個職業同隊的相性（調整後勝率差）：個人檔案有就用（已往大數據收斂），
+    沒有就用大數據相性表（依它的場數往 0 收斂）；職業未知或都沒資料回傳 None。"""
+    if cls is None or branch is None:
+        return None
+    key = f"{cls}:{branch}"
+    adj = (profile or {}).get("class_adj", {}).get(key)
+    if adj:
+        return adj[0]
+    mc = (profile or {}).get("my_class")
+    if not mc:
+        return None
+    v, n = A.matrix_value(f"{mc[0]}:{mc[1]}", key)
+    return v * n / (n + A.RULES["shrink_k"]) if n else None
+
+
 def is_blacklisted(nick, blacklist):
     """黑名單比對：不分大小寫；名字 3 字以上時也容許 OCR 錯一個字。"""
     if not nick or nick == "?":
@@ -292,6 +310,29 @@ def label_from_matches(name, when, matches, window_min=20):
     return best[1] if best else None
 
 
+def learn_names(queue, nick):
+    """賽後：這場 OCR 讀到的名字 vs 那場實際的玩家（自己的場次紀錄，不花 API）→ 記下讀錯的對照。
+    例：語音面板讀成「月星可」、那場隊友是「泠月星河」→ 下次讀到「月星可」直接查「泠月星河」。"""
+    from datetime import datetime
+    from solare import history, names
+    matches, _ = history.cached(nick)
+    added = 0
+    for item in queue:
+        best = None
+        for m in matches:
+            t = datetime.fromisoformat(m["match_date"].replace("Z", "+00:00")).astimezone().replace(tzinfo=None)
+            gap = abs((t - item["time"]).total_seconds())
+            if gap <= 20 * 60 and (best is None or gap < best[0]):
+                best = (gap, m)
+        if best is None:
+            continue
+        m = best[1]
+        players = [p["user_nickname"] for p in m.get("allies", []) + m.get("enemies", []) if p["user_nickname"] != nick]
+        spellings = list(item.get("voice", {})) + [s for sp, _ in item.get("side", []) for s in sp]
+        added += names.learn_from_match(spellings, players)
+    return added
+
+
 def learn_icons(queue, nick):
     """賽後學習職業圖示：queue = [{"time": datetime, "voice": {名字: [圖示]}, "side": [(寫法列表, [圖示])]}]。
     用自己的場次紀錄（不花 API）找出每個名字那場的職業，存成指紋樣本。
@@ -352,7 +393,8 @@ def my_summary(nick, matches, rating, now=None):
 
 def opponent_hints(mine, enemy, my_rating, gap=None, high=None, low=None):
     """開打後對手提示：對手比你高／低 gap 分以上時標在他的血條旁；有偏高的對手時，
-    我方分數最低的隊友標「注意保護」。mine/enemy = [(資料, 分數, y)]，回傳加上 hint 的新列表。"""
+    我方（含自己）分數最低的人：是隊友標「注意保護」，是自己標「注意自保」。
+    mine/enemy = [(資料, 分數, y)]，回傳加上 hint 的新列表。"""
     from solare.i18n import t
     gap = A.RULES["opp_gap"] if gap is None else gap
     high = A.HINTS["opp_high"] if high is None else high
@@ -369,9 +411,12 @@ def opponent_hints(mine, enemy, my_rating, gap=None, high=None, low=None):
         new_enemy.append((dict(card, hint=hint) if hint else card, r, y))
     new_mine = list(mine)
     if any_high:
-        mates = [(i, r) for i, (c, r, _) in enumerate(mine) if not c.get("me") and r is not None]
-        if mates:
-            i = min(mates, key=lambda x: x[1])[0]
+        # 自己的分數用 my_rating（隊伍欄那一列可能沒有分數）
+        team = [(i, my_rating if c.get("me") else r) for i, (c, r, _) in enumerate(mine)]
+        team = [(i, r) for i, r in team if r is not None]
+        if team:
+            i = min(team, key=lambda x: x[1])[0]
             c, r, y = mine[i]
-            new_mine[i] = (dict(c, hint=(t("protect"), "#f0a020")), r, y)
+            label = t("protect_self") if c.get("me") else t("protect")
+            new_mine[i] = (dict(c, hint=(label, "#f0a020")), r, y)
     return new_mine, new_enemy

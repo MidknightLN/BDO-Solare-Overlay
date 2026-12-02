@@ -5,17 +5,16 @@ Solare Advisor — 索拉雷進場判斷工具
 
 用法：
   # 1) 建立個人檔案（抓最近 200 場，算出個人化的隊友職業相性、0 抓影響）
-  python -m solare.advisor profile 你的家族名 --ref 參考玩家A --ref 參考玩家B
+  python -m solare.advisor profile 你的家門名稱 --ref 參考玩家A --ref 參考玩家B
 
   # 只用 1350 分以上的場次、抓整季（目前分數抓不到時用 --current-rating 指定）
-  python -m solare.advisor profile 你的家族名 --games 600 --min-rating 1350 --current-rating 1526
+  python -m solare.advisor profile 你的家門名稱 --games 600 --min-rating 1350 --current-rating 1526
 
   # 2) 進場後判斷要不要打（隊友職業會用他最近一場自動判斷，也可以手動指定）
-  python -m solare.advisor check 你的家族名 隊友A 隊友B
-  python -m solare.advisor check 你的家族名 隊友A:26:1 隊友B:31:1   # 名稱:職業代碼:分支(1覺醒/2繼承)
+  python -m solare.advisor check 你的家門名稱 隊友A 隊友B
+  python -m solare.advisor check 你的家門名稱 隊友A:26:1 隊友B:31:1   # 名稱:職業代碼:分支(1覺醒/2繼承)
 
-環境變數：
-  DA_API_KEY   你的 API key（不要寫死在程式裡）
+API key：config.json 的 api_key（主視窗「設定」頁填入；不要寫死在程式裡）
 """
 import json
 import os
@@ -34,7 +33,7 @@ USER_AGENT = "BDO-Solare-Overlay/0.1"
 # Down Attack 支援的伺服器（2026-12-01 由 API 錯誤訊息確認）；目前用哪個由 set_region() 設定
 REGIONS = ("TW", "NA", "EU", "KR", "JP", "SA", "ASIA", "RU", "TR")
 REGION = "TW"
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+from solare import APP_DIR as ROOT   # 原始碼＝專案資料夾；exe＝exe 所在資料夾
 CONFIG_PATH = os.path.join(ROOT, "config.json")
 # 快取放專案根目錄的 cache/（本模組在 solare/ 底下）
 CACHE_DIR = os.path.join(ROOT, "cache")
@@ -169,13 +168,14 @@ HINTS = {
     "blacklist": True,      # 黑名單隊友
     "rating_gap": True,     # 隊友分數落差
     "zero_grab": True,      # 我方 0 抓
-    "recent_wr": True,      # 隊友近期勝率偏低
+    "recent_wr": False,     # 隊友近期勝率偏低（預設關：只有 0 抓與分差預設提醒，其他由使用者看「規則效果」自己決定）
     "opp_high": True,       # 開打後：對手比你高很多（含「注意保護」）
     "opp_low": True,        # 開打後：對手比你低很多（可優先針對）
 }
 
 
 RULE_KEYS = ("rating_gap_hard", "opp_gap", "zero_grab_remind", "recent_low", "class_score")
+DEFAULTS = {"rules": {k: RULES[k] for k in RULE_KEYS}, "hints": dict(HINTS)}   # 主視窗「恢復預設值」用
 
 
 def with_defaults(cfg):
@@ -187,6 +187,7 @@ def with_defaults(cfg):
     rules = {k: v for k, v in (cfg.get("rules") or {}).items() if not k.startswith("_")}
     cfg["hints"] = {**{k: HINTS[k] for k in HINTS}, **hints}
     cfg["rules"] = {**{k: RULES[k] for k in RULE_KEYS}, **rules}
+    cfg["obs"] = {"enabled": False, "port": 8765, **(cfg.get("obs") or {})}
     return cfg
 
 
@@ -292,25 +293,17 @@ def _retry_after(e):
 
 
 def api_key():
-    """API key：先看程式環境變數；沒有就讀 Windows 使用者環境變數（登錄檔 HKCU\\Environment）。
-    setx 設定後，之前就開著的終端機讀不到新變數——從那裡啟動的程式也能用。"""
-    key = os.environ.get("DA_API_KEY")
-    if key:
-        return key
-    try:
-        import winreg
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment") as k:
-            return winreg.QueryValueEx(k, "DA_API_KEY")[0] or None
-    except OSError:
-        return None
+    """API key：config.json 的 api_key（主視窗「設定」頁填的）；沒有回傳 None。"""
+    return str(read_config().get("api_key") or "").strip() or None
 
 
-def api_get(path, params=None):
+def api_get(path, params=None, key=None):
     """GET，60 秒滑動視窗限速，遇到 429 會依 Retry-After 重試；統計送出次數與剩餘額度。
-    可多執行緒同時呼叫（同時查多位玩家）：限速計數與統計用 _lock 保護，網路請求本身不鎖。"""
-    key = api_key()
+    可多執行緒同時呼叫（同時查多位玩家）：限速計數與統計用 _lock 保護，網路請求本身不鎖。
+    key：指定用哪把 key（主視窗「測試連線」測還沒儲存的 key）；None＝config.json 的。"""
+    key = key or api_key()
     if not key:
-        raise AdvisorError("找不到 API key：請設定環境變數 DA_API_KEY")
+        raise AdvisorError("找不到 API key：請在主視窗「設定」頁填入")
     if _stats["daily_remaining"] is not None and _stats["daily_remaining"] < DAILY_RESERVE:
         raise AdvisorError(f"今日查詢額度剩 {_stats['daily_remaining']} 次，暫停查詢")
     url = BASE + path + ("?" + urllib.parse.urlencode(params) if params else "")
@@ -431,6 +424,27 @@ def raw_profile(matches, nick):
     }
 
 
+_MATRIX = {}
+
+
+def class_matrix():
+    """職業對職業相性表（tools/build_class_matrix.py 產生、隨程式發佈）；沒有這個伺服器的表時回傳空的。"""
+    if REGION not in _MATRIX:
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), f"class_matrix_{REGION}.json")
+        try:
+            with open(path, encoding="utf-8") as f:
+                _MATRIX[REGION] = json.load(f)
+        except (OSError, ValueError):
+            _MATRIX[REGION] = {}
+    return _MATRIX[REGION]
+
+
+def matrix_value(my_key, other_key, side="mates"):
+    """大數據：自己職業（"職業:分支"）跟對方職業同隊（mates）或對戰（enemies）時的 (勝率差, 場數)；沒有資料 (0.0, 0)。"""
+    v = class_matrix().get(side, {}).get(my_key, {}).get(other_key)
+    return (v[0], v[1]) if v else (0.0, 0)
+
+
 def shrink(own, n_own, prior, k):
     return (own * n_own + prior * k) / (n_own + k)
 
@@ -491,11 +505,17 @@ def build_profile(nick, refs=(), total=200, min_rating=None, current_rating=None
         prior_zero[0] += rp["zero_grab"][0] * rp["zero_grab"][1]
         prior_zero[1] += rp["zero_grab"][1]
 
+    # 大數據相性表（各職業前段玩家）：跟參考玩家一起當先驗
+    my_key = f"{me['my_class'][0]}:{me['my_class'][1]}"
+    for key, (v, n) in class_matrix().get("mates", {}).get(my_key, {}).items():
+        prior_cls[key][0] += v * n
+        prior_cls[key][1] += n
+
     adj = {}
     for key in set(me["class"]) | set(prior_cls):
         own, n = me["class"].get(key, [0.0, 0])
         ps, pn = prior_cls.get(key, [0.0, 0])
-        prior = ps / (pn + k)  # 參考玩家的資料也往 0 收斂，避免幾場就下結論
+        prior = ps / (pn + k)  # 參考資料也往 0 收斂，避免幾場就下結論
         adj[key] = [shrink(own, n, prior, k), n, pn]
     pz = prior_zero[0] / (prior_zero[1] + k)
     me["class_adj"] = adj

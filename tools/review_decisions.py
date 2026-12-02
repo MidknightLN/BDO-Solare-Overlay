@@ -1,8 +1,8 @@
 """判斷紀錄分析（規格第 8 節）。資料來源：Down Attack。
 
 用法（專案根目錄）：
-  .venv\\Scripts\\python.exe -m tools.review_decisions 你的家族名            # 統計＋對回結果＋回測
-  .venv\\Scripts\\python.exe -m tools.review_decisions 你的家族名 --pages 12 # 回測用幾頁（每頁 50 場，預設全季）
+  .venv\\Scripts\\python.exe -m tools.review_decisions 你的家門名稱            # 統計＋對回結果＋回測
+  .venv\\Scripts\\python.exe -m tools.review_decisions 你的家門名稱 --pages 12 # 回測用幾頁（每頁 50 場，預設全季）
 
 三部分：
   1. 紀錄統計：overlay 記下的每場判斷，退了幾場、打了幾場，依「有沒有提醒 × 實際」分組
@@ -204,7 +204,7 @@ def section_backtest(matches, nick, profile, min_rating):
     n, w, pts = stats["退出"]
     if n:
         print(f"   → 有提醒的這 {n} 場若都退出，估計少掉 {-pts:+d} 分"
-              f"（假設退出不扣分）")
+              f"（對手資訊出現前退出不扣分）")
 
 
 def main():
