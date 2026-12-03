@@ -53,8 +53,7 @@ def debug_voice_crops():
     if not os.path.exists(log):
         return
     with open(log, encoding="utf-8") as f:
-        lines = [ln.rstrip("
-").split("	", 1) for ln in f if "_vstrip	" in ln]
+        lines = [ln.rstrip("\n").split("\t", 1) for ln in f if "_vstrip\t" in ln]
     for name, info in lines:
         p = os.path.join(ROOT, "cache", "debug", name + ".png")
         if not os.path.exists(p):

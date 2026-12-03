@@ -111,7 +111,7 @@ class Worker(QObject):
         self.refresh_tries = 0
         self.next_refresh = 0.0
         self.game_focus_last = None
-        self.icon_queue = []   # 打完的場次截到的職業圖示，等 API 出現那場紀錄後學習（不花額外 API）
+        self.icon_queue = S.load_icon_queue()   # 打完的場次截到的職業圖示，等 API 出現那場紀錄後學習（存在硬碟，重開不會丟）
         self.sides_state = None  # 開打後的雙方資料 [我方, 敵方, 畫面位置, 我方在哪邊]
 
     @Slot()
@@ -218,18 +218,35 @@ class Worker(QObject):
         self.refresh_tries, self.next_refresh = self.REFRESH_TRIES, 0.0
 
     def _queue_icons(self):
-        """有開打的場次才收（沒開打就離場的不會有紀錄可以對）：語音面板＋隊伍欄的圖示。"""
+        """離場時收這場截到的職業圖示。
+        有開打：語音面板＋隊伍欄圖示排進待學清單，等 API 出現那場紀錄後標記。
+        沒開打就離場（提前退出）：沒有場次紀錄可以對，語音面板圖示改用進場時查到的隊友資料直接學（S.voice_labels_from_cards）。"""
         import datetime
         tr = self.tracker
+        vote = getattr(tr, "vote", None)
         if tr.last_sides is None:
+            if vote is not None and vote.icons:
+                labeled = S.voice_labels_from_cards([c for c, _ in self.known], vote.icons_for)
+                try:
+                    added = icons.learn("voice", labeled) if labeled else 0
+                except Exception as e:
+                    self._log_event(f"職業圖示學習失敗：{e}")
+                    added = 0
+                if added:
+                    self._log_event(f"職業圖示學習（提前離場）：新增 {added} 筆")
+                vote.icons.clear()
             return
         side = [(r[2], r[4]) for rows in tr.last_sides for r in rows if len(r) > 4 and r[4]]
-        self.icon_queue.append({"time": datetime.datetime.now(), "voice": dict(tr.vote.icons), "side": side})
+        self.icon_queue.append({"time": datetime.datetime.now(), "voice": dict(vote.icons) if vote else {}, "side": side})
         tr.last_sides = None
+        if vote is not None:
+            vote.icons.clear()
+        S.save_icon_queue(self.icon_queue)
 
     def _learn_icons(self):
         """相性更新成功＝API 已有新場次 → 用那場紀錄標記圖示、更新指紋；太舊（2 小時）對不到的丟掉。"""
         import datetime
+        import time
         if not self.icon_queue:
             return
         try:
@@ -246,8 +263,12 @@ class Worker(QObject):
             return
         limit = datetime.datetime.now() - datetime.timedelta(hours=2)
         self.icon_queue = [q for q in keep if q["time"] > limit]
+        S.save_icon_queue(self.icon_queue)
         if added:
             self._log_event(f"職業圖示學習：新增 {added} 筆")
+        if self.icon_queue and not self.refresh_tries:
+            # 剛打完的那場 API 還沒出現（紀錄常晚幾分鐘）：照 REFRESH_BACKOFF 再更新幾次，對到就學
+            self.refresh_tries, self.next_refresh = self.REFRESH_TRIES, time.time() + self.REFRESH_BACKOFF[0]
 
     def _adjust_tick(self):
         """等待入場、還沒查到兩位隊友時加快偵測（還沒開打，不怕延遲；名字越早讀到越早查）；其餘每秒一次。"""

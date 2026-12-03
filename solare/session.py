@@ -352,6 +352,65 @@ def learn_icons(queue, nick):
     return added, keep
 
 
+VOICE_LABEL_SHARE, VOICE_LABEL_MIN_N = 0.9, 10   # 提前離場時，隊友近期至少幾場、幾成玩同一職業才拿來當標記
+
+
+def voice_labels_from_cards(cards, icons_for):
+    """提前離場（沒有場次紀錄可對）時的語音面板圖示標記：進場時查到的隊友資料。
+    cards = [顯示資料]，icons_for(名字) → [圖示]。只收使用者手動選過職業的，
+    或近期 VOICE_LABEL_MIN_N 場以上、VOICE_LABEL_SHARE 以上都玩同一職業的（常換職業的不收，避免標錯）。
+    回傳 [(職業代碼, 圖示)]。"""
+    out = []
+    for c in cards:
+        cls = c.get("class")
+        if cls is None or not c.get("nick") or c["nick"] == "?":
+            continue
+        sure = c.get("class_manual") or (
+            (c.get("recent_n") or 0) >= VOICE_LABEL_MIN_N and (c.get("share") or 0) >= VOICE_LABEL_SHARE)
+        if sure:
+            out += [(cls, img) for img in icons_for(c["nick"])]
+    return out
+
+
+def _queue_path():
+    return os.path.join(A.CACHE_DIR, "icons", "pending.json")
+
+
+def save_icon_queue(queue):
+    """待學清單存到 cache/icons/pending.json（圖示存成 PNG 的 base64），重開程式不會丟。"""
+    import base64
+    import cv2
+
+    def enc(imgs):
+        return [base64.b64encode(cv2.imencode(".png", i)[1].tobytes()).decode("ascii") for i in imgs if i is not None]
+    data = [{"time": q["time"].isoformat(),
+             "voice": {n: enc(imgs) for n, imgs in q.get("voice", {}).items()},
+             "side": [[list(s), enc(imgs)] for s, imgs in q.get("side", [])]} for q in queue]
+    try:
+        A.write_json(_queue_path(), data)
+    except OSError:
+        pass
+
+
+def load_icon_queue():
+    """讀回待學清單；檔案不存在或壞掉時回傳空清單。"""
+    import base64
+    from datetime import datetime
+    import cv2
+    import numpy as np
+
+    def dec(strs):
+        return [cv2.imdecode(np.frombuffer(base64.b64decode(s), np.uint8), cv2.IMREAD_COLOR) for s in strs]
+    try:
+        with open(_queue_path(), encoding="utf-8") as f:
+            data = json.load(f)
+        return [{"time": datetime.fromisoformat(q["time"]),
+                 "voice": {n: dec(v) for n, v in q.get("voice", {}).items()},
+                 "side": [(s, dec(v)) for s, v in q.get("side", [])]} for q in data]
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+
+
 # ---------------------------------------------------------------- 自己的資訊、對手提示
 DAY_START_HOUR = 5   # 「今日」從清晨 5 點算起（打到半夜還算同一天）
 

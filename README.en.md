@@ -123,7 +123,7 @@ For servers other than TW, add `--region` (e.g. `--region NA`); once `region` is
 
 #### 1-4 Class icon fingerprints (optional)
 
-The class icon fingerprint file `solare/icon_fingerprints.json` ships with the project; nothing to build. It is extended automatically after each match using that match's record (no API cost). If you have your own recorded screenshots, you can add a batch first:
+The class icon fingerprint file `solare/icon_fingerprints.json` ships with the project; nothing to build. It is extended automatically after each match using that match's record (no API cost; if the match isn't in the API yet it retries a few minutes later, and pending icons are kept in `cache/icons/pending.json` across restarts). When you leave before the match starts, voice-panel icons are learned from the teammate data looked up on entry: only classes you picked manually, or players with 10+ recent games and at least 90% on one class. If you have your own recorded screenshots, you can add a batch first:
 
 ```
 .venv\Scripts\python.exe -m tools.build_icon_fingerprints
@@ -573,7 +573,7 @@ The API key is stored in `config.json` (never uploaded).
 - Dates of early-season matches from the API are unreliable (some are recorded with a later date), so the match-analysis chart uses match order; date filters and session stats may be off for that period
 - **Only tested with a Traditional Chinese game client**: name reading and screen detection (queue, voice panel, Solare panel) are tuned for the Traditional Chinese game screens. Japanese, Korean and other client languages aren't supported yet. If you'd like to help, send the 3 screenshots described under bug reports (queue screen, voice panel after entering, both teams' match info). The big-data compatibility table and API lookups don't depend on the client language
 - **Awakening vs. succession can't be seen**: both use the same class icon, so the branch is guessed from how often that player used each branch of the class in their last 20 matches; if they play the other branch this time or switch during the match, the program can't tell (grab count and compatibility may be off). Fix it manually on the floating panel
-- Voice-panel icon fingerprints start out sparse; unrecognized icons fall back to recent records, and each match adds more
+- Voice-panel icon fingerprints are still incomplete (some classes have no template); unrecognized icons fall back to recent records, and each match (including leaving before it starts) adds more
 - Down Attack sits behind Cloudflare, which blocks Python's default User-Agent; the program sends `BDO-Solare-Overlay/0.1`
 
 ### Troubleshooting

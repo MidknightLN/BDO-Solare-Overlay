@@ -110,3 +110,46 @@ def test_label_from_matches_uses_time_and_name():
     assert S.label_from_matches("kappa", local, ms) == 26
     from datetime import timedelta
     assert S.label_from_matches("Kappa", local + timedelta(hours=1), ms) is None   # 時間差太多
+
+
+def test_voice_labels_from_cards_only_sure_ones():
+    imgs = {"阿甲": ["a1", "a2"], "阿乙": ["b1"], "阿丙": ["c1"], "阿丁": ["d1"]}
+    cards = [{"nick": "阿甲", "class": 2, "recent_n": 20, "share": 0.95},        # 九成以上玩同職業 → 收
+             {"nick": "阿乙", "class": 7, "recent_n": 20, "share": 0.45},        # 常換職業 → 不收
+             {"nick": "阿丙", "class": 9, "recent_n": 3, "share": 1.0},          # 場數太少 → 不收
+             {"nick": "阿丁", "class": 5, "recent_n": 2, "share": 0.5, "class_manual": True},  # 手動選 → 收
+             {"nick": "?", "class": 1, "recent_n": 20, "share": 1.0}]
+    out = S.voice_labels_from_cards(cards, lambda n: imgs.get(n, []))
+    assert out == [(2, "a1"), (2, "a2"), (5, "d1")]
+
+
+def test_icon_queue_survives_restart():
+    t = datetime(2026, 12, 2, 22, 12, 29)
+    q = [{"time": t, "voice": {"阿甲": [fake_icon(0)]}, "side": [(["阿乙", "阿乙x"], [fake_icon(1), fake_icon(2)])]}]
+    S.save_icon_queue(q)
+    back = S.load_icon_queue()
+    assert back[0]["time"] == t
+    assert np.array_equal(back[0]["voice"]["阿甲"][0], fake_icon(0))
+    spellings, imgs = back[0]["side"][0]
+    assert spellings == ["阿乙", "阿乙x"] and len(imgs) == 2 and np.array_equal(imgs[1], fake_icon(2))
+    S.save_icon_queue([])
+    assert S.load_icon_queue() == []
+
+
+def test_worker_learns_voice_icons_on_early_leave(db):
+    """沒開打就離場：語音面板圖示用隊友資料直接學；有開打的場次排進待學清單並存到硬碟。"""
+    from types import SimpleNamespace
+    import app as APP
+    from solare import detector as D
+    w = APP.Worker("TestUser", {})
+    vote = D.TeammateVote()
+    vote.add(["阿甲"], {"阿甲": fake_icon(2)})
+    w.tracker = SimpleNamespace(last_sides=None, vote=vote, state="idle")
+    w.known = [({"nick": "阿甲", "class": 30, "recent_n": 20, "share": 1.0}, 1500)]
+    w._queue_icons()
+    assert "30" in icons._load_samples("voice") and not w.icon_queue and not vote.icons
+
+    vote.add(["阿甲"], {"阿甲": fake_icon(2)})
+    w.tracker.last_sides = ([("阿乙", 0.45, ["阿乙"], None, [fake_icon(1)])], [])
+    w._queue_icons()
+    assert len(w.icon_queue) == 1 and len(S.load_icon_queue()) == 1
