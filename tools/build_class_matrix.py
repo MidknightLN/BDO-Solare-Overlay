@@ -33,7 +33,10 @@ def main():
     ap.add_argument("--games", type=int, default=200, help="每人幾場")
     ap.add_argument("--max-requests", type=int, default=3000, help="這次最多送幾次請求")
     ap.add_argument("--no-fetch", action="store_true", help="不抓，只用已抓的資料計算")
+    ap.add_argument("--reserve", type=int, default=B.BULK_DAILY_RESERVE,
+                    help="今日額度剩這麼多就停（留給排位查詢；索拉雷沒開放的時段可設 0 用完）")
     a = ap.parse_args()
+    B.BULK_DAILY_RESERVE = a.reserve
     A.set_region(a.region or A.config_region())
     A.set_deadline(None)
     if not a.no_fetch:

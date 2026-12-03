@@ -1,7 +1,7 @@
 import os
 import sys
 
-__version__ = "0.9.1"
+__version__ = "0.9.2"
 
 # 打包成 exe（PyInstaller）時為 True
 FROZEN = bool(getattr(sys, "frozen", False))
