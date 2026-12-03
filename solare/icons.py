@@ -24,6 +24,9 @@ FP_N = 12                  # 指紋邊長
 MIN_SCORE = {"side": 0.85, "voice": 0.80}
 MIN_MARGIN = {"side": 0.12, "voice": 0.15}
 MAX_SAMPLES = 40           # 每職業保留幾筆樣本（取中位數當樣板）
+# 長得像的職業圖示（巫師↔女巫）：對方也要有樣板、且領先至少 LOOKALIKE_MARGIN 才採用，否則交給近期紀錄判斷
+LOOKALIKE = {28: 31, 31: 28}
+LOOKALIKE_MARGIN = 0.20
 DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "icon_fingerprints.json")
 KINDS = ("side", "voice")
 
@@ -90,7 +93,12 @@ def classify(bgr, kind):
         return None
     if len(sc) > 1 and sc[0][0] - sc[1][0] < MIN_MARGIN[kind]:
         return None
-    return sc[0][1]
+    top = sc[0][1]
+    if top in LOOKALIKE:
+        other = next((s for s, c in sc if c == LOOKALIKE[top]), None)
+        if other is None or sc[0][0] - other < LOOKALIKE_MARGIN:
+            return None
+    return top
 
 
 def vote(icons, kind):

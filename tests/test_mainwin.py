@@ -217,3 +217,48 @@ def test_overlay_opacity_slider(app, monkeypatch):
     o.opacity_changed.connect(got.append)
     o.opacity.setValue(70)
     assert got == [70] and o.cfg["opacity"] == 70 and ["opacity"] in saved
+
+
+def test_overlay_enemy_class_combo(app):
+    """開打後對手列：下拉顯示目前職業；手動選職業送出 (職業, 分支)，單一型態分支固定。"""
+    import app as APP
+    o = APP.Overlay({}, {"nick": "TestUser"})
+    card = {"nick": "對手甲", "class": 7, "branch": 1, "verified": True, "recent_wr": 0.5, "recent_n": 20}
+    o.on_sides([], [(card, 1500, 0.45)], (0, 0, 2560, 1440, 1.0), "left")
+    name, cls, br, _ = o.enemy_rows[0]
+    assert name.text() == "對手甲" and cls.currentData() == 7 and br.isEnabled()
+    assert not o.enemy_rows[1][1].isVisibleTo(o)                  # 沒有第二位對手：下拉隱藏
+    got = []
+    o.enemy_class.connect(lambda i, c: got.append((i, c)))
+    cls.setCurrentIndex(cls.findData(2))                          # 改成大賢者
+    single = next(iter(A.SINGLE_FORM))
+    cls.setCurrentIndex(cls.findData(single))
+    assert got == [(0, (2, 1)), (0, (single, A.SINGLE_FORM[single]))]   # 分支沿用原本選的
+
+
+def test_with_manual_class_recomputes_share():
+    from solare import session as S
+    card = {"nick": "x", "class": 7, "branch": 1, "share": 0.5, "class_wr": 0.4, "class_n": 2,
+            "recent": [(7, 1, 1), (7, 1, 0), (2, 1, 1), (2, 2, 0)]}
+    c = S.with_manual_class(card, (2, 1))
+    assert c["class"] == 2 and c["class_manual"] and c["share"] == 0.25 and c["class_wr"] == 1 and c["class_n"] == 1
+    assert card["class"] == 7                                    # 不改到原本的資料
+    none = S.with_manual_class(card, None)
+    assert none["class"] is None and none["class_wr"] is None
+
+
+def test_overlay_info_not_covered_by_mark_button(app, monkeypatch):
+    """原因文字會換行時，隊友資訊那一行仍要整行顯示，懸浮面板變寬，不被「標記」按鈕蓋住。"""
+    import app as APP
+    from solare import session as S
+    monkeypatch.setattr(S, "evaluate", lambda *a, **k: ("退出", ["原因很長" * 12, "第二行原因"]))
+    o = APP.Overlay({}, {"nick": "TestUser"})
+    o.show()
+    mates = [{"nick": f"隊友{k}", "class": 23, "branch": 2, "recent_wr": 0.25, "recent_n": 20, "verified": True,
+              "share": 0.4, "class_wr": 0.25, "class_n": 20} for k in (1, 2)]
+    o.on_mates(mates, [1445, 1442], "")
+    app.processEvents()
+    for (_, _, _, _, info), btn in zip(o.rows, o.black_btns):
+        assert info.width() >= info.sizeHint().width()
+        assert info.geometry().right() < btn.geometry().left()
+    o.close()

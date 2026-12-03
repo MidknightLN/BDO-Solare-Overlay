@@ -75,6 +75,30 @@ def card_from_player(d):
 MAX_TRIES_PER_PLAYER = 2   # 每個人最多查幾種寫法（省額度；字要先在 OCR 端讀準）
 
 
+MATE_MIN_RATIO = 0.5   # 開打後我方欄的名字跟等待時的隊友至少要這麼像（difflib 比例）才直接對上
+
+
+def match_mates(rows, mates, min_ratio=MATE_MIN_RATIO):
+    """開打後我方欄（不含自己）的列 → 等待時確定的隊友：{列索引: 隊友索引}。
+    rows = [(最可能寫法, y, 所有寫法, ...)]，mates = [(資料, 分數)]。
+    每列取所有寫法跟隊友名字最高的相似比例，由最像的開始一對一配對，低於 min_ratio 的不配（交給 API 查）。"""
+    from difflib import SequenceMatcher
+    scores = []
+    for i, r in enumerate(rows):
+        spellings = (r[2] if len(r) > 2 and r[2] else None) or [r[0]]
+        for j, (card, _) in enumerate(mates):
+            nick = card["nick"].lower()
+            s = max(SequenceMatcher(None, sp.lower(), nick).ratio() for sp in spellings)
+            if s >= min_ratio:
+                scores.append((s, i, j))
+    out, used = {}, set()
+    for s, i, j in sorted(scores, reverse=True):
+        if i not in out and j not in used:
+            out[i] = j
+            used.add(j)
+    return out
+
+
 def find_known(spellings, known):
     """known 裡對得上這組寫法的紀錄：先找查得到的（錯字版也算），再找完全相同寫法的查無此人。
     順序很重要：手動改正後 known 同時有「錯字、查無此人」和「正確、查得到」兩筆，要優先用查得到的。"""
@@ -189,6 +213,21 @@ def resolve_side(rows, known, progress=lambda msg: None):
         icon_cls = r[3] if len(r) > 3 else None
         out.append((with_icon_class(card, icon_cls), rating, r[1]))
     return out
+
+
+def with_manual_class(card, choice):
+    """使用者手動選的職業 choice = (職業, 分支) 或 None：用近期紀錄重算這個職業的比例與勝率。
+    回傳新的 dict（不改到 known 裡共用的資料）。"""
+    rows = card.get("recent") or []
+    if choice is None:
+        return dict(card, **{"class": None, "branch": None, "class_manual": True,
+                             "share": None, "class_wr": None, "class_n": 0})
+    c, b = choice
+    same = [r for r in rows if r[0] == c and (r[1] == b or c in A.SINGLE_FORM)]
+    return dict(card, **{"class": c, "branch": b, "class_manual": True,
+                         "share": len(same) / len(rows) if rows else None,
+                         "class_wr": sum(r[2] for r in same) / len(same) if same else None,
+                         "class_n": len(same)})
 
 
 def with_icon_class(card, icon_cls):

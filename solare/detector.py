@@ -100,6 +100,30 @@ def same_server(a, b):
     return SequenceMatcher(None, a, b).ratio() >= 0.5
 
 
+ARENA_SERVER = "馬羅尼"   # 繁中用戶端：競技場一定在這個伺服器（後面的編號不一定），場外是其他伺服器
+
+
+def server_name(s):
+    """伺服器文字去掉後面的編號：「馬羅尼一2」→「馬羅尼」。"""
+    return re.sub(r"\s*[-一－—~]?\s*\d{1,2}$", "", s)
+
+
+def is_arena_server(s):
+    """右上角伺服器是不是競技場：名字（不看編號）像「馬羅尼」或 config.json keywords.arena_server 填的名字。
+    OCR 常漏字、錯字（馬、馬它、馬尼、馬羅戹）：第一個字一樣、或相似度夠就算。"""
+    name = server_name(s)
+    for k in _keys("arena_server", (ARENA_SERVER,)):
+        if name and (name[0] == k[0] or SequenceMatcher(None, name, k).ratio() >= 0.5):
+            return True
+    return False
+
+
+def arena_server_known():
+    """知不知道競技場伺服器的名字：繁中用戶端（沒有自訂其他語言的關鍵字）或 config 有填 arena_server。"""
+    from solare import advisor as A
+    return bool(A.KEYWORDS.get("arena_server")) or not any(A.KEYWORDS.get(k) for k in ("waiting", "voice_panel"))
+
+
 def _keys(kind, builtin):
     """內建繁中關鍵字＋config.json 自訂的其他語言關鍵字。"""
     from solare import advisor as A
@@ -345,6 +369,7 @@ LEAVE_MISSES = 8        # 連續幾次沒看到紅藍條才算離場（比賽中
 LEAVE_SECONDS = 8.0     # ……而且要連續消失這麼多秒（等待時每 0.4 秒看一次，只看次數會 3 秒就誤判離場）
 LEAVE_SECONDS_SERVER = 30.0   # 讀得到競技場伺服器時，紅藍條只當備用：要消失這麼久才算離場
 SERVER_EVERY = 2.0      # 等待／對戰中每幾秒看一次右上角伺服器
+OUTSIDE_SERVER_EVERY = 10.0   # 場外每幾秒記一次右上角伺服器（判斷紅藍條是不是誤判）
 SERVER_OFF_CONFIRM = 2  # 連續幾次讀到「不是競技場伺服器」才算離場
 START_CONFIRM = 2       # 等待中連續幾次讀不到等待文字才算開打（防單張 OCR 失誤）
 IDLE_CONFIRM = 3        # 有紅藍條但連續幾次都不是等待畫面 → 視為中途加入的比賽
@@ -380,6 +405,8 @@ class MatchTracker:
         self.no_side = 0               # 有紅藍條但沒有隊伍欄的連續次數（不靠文字判斷等待入場）
         self.server_off = 0
         self.server_checked = -1e9
+        self.outside_server = None     # 場外（沒有紅藍條）時右上角的伺服器；競技場在另一個伺服器
+        self.outside_checked = -1e9
         self.nowait = 0
         self.sides = None   # 開打後讀隊伍欄的投票；讀完設回 None
         self.idle_ticks = 0
@@ -441,6 +468,31 @@ class MatchTracker:
         self.arena_server, self.server_off = None, 0
         ev.append(("left",))
 
+    def _read_server(self, grab):
+        try:
+            return read_server(grab(self.layout.server), self.layout.ocr_scale)
+        except Exception:
+            return None
+
+    def _tick_outside_server(self, grab):
+        """場外每 OUTSIDE_SERVER_EVERY 秒記一次右上角伺服器（例：巴雷諾斯-3；競技場是另一個，例：馬羅尼-2）。"""
+        if self.clock() - self.outside_checked < OUTSIDE_SERVER_EVERY:
+            return
+        self.outside_checked = self.clock()
+        s = self._read_server(grab)
+        if s is not None and not is_arena_server(s):     # 讀取、結算畫面還在競技場伺服器：不算場外
+            self.outside_server = s
+
+    def _still_outside(self, grab):
+        """右上角不是競技場伺服器 → True（不是進場）。讀不到時不擋（交給語音面板判斷）。
+        繁中用戶端看名字是不是「馬羅尼」（不看編號）；其他語言不知道競技場叫什麼，改跟場外記下的伺服器比。"""
+        s = self._read_server(grab)
+        if s is None:
+            return False
+        if arena_server_known():
+            return not is_arena_server(s)
+        return self.outside_server is not None and same_server(s, self.outside_server)
+
     def _check_server(self, grab):
         """等待／對戰中每 SERVER_EVERY 秒讀右上角伺服器。回傳 True＝已回到別的伺服器（離場）。
         第一次讀到的當作競技場伺服器；OCR 錯一個字視為同一個。"""
@@ -475,6 +527,7 @@ class MatchTracker:
                 self._leave(ev)
             elif self.state == IDLE:
                 self._tick_my_rating(grab, ev)
+                self._tick_outside_server(grab)
             return ev
         self.misses, self.last_seen = 0, self.clock()
 
@@ -498,7 +551,15 @@ class MatchTracker:
                 self.no_side += 1
                 if self.no_side < WAIT_CONFIRM:
                     return ev
+                # 紅藍條只看顏色，場外的天空、介面偶爾也會符合：
+                # 右上角還是場外的伺服器就不算；還要看得到語音面板（標題或自己的名字）才算等待入場
+                if self._still_outside(grab):
+                    return ev
+                region = find_names_region(grab(None), self.layout, self.my_nick)
+                if region is None:
+                    return ev
                 self._enter_waiting()
+                self.names_region = region
                 ev.append(("waiting",))
                 self._tick_panel(grab, ev)
                 return ev

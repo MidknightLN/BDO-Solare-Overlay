@@ -191,3 +191,14 @@ def test_headlines_none_when_ok():
              {"nick": "B", "class": 0, "branch": 1, "recent_wr": 0.5, "recent_n": 20}]
     v, log = S.evaluate(prof, 1600, mates, [1600, 1600])
     assert v == "打" and S.headlines(v, log) == []
+
+
+def test_match_mates_pairs_misread_side_names():
+    """開打後我方欄 OCR 錯字（差兩個字以上）仍對到等待時確定的隊友；不像的不配，交給 API 查。"""
+    from solare import session as S
+    mates = [({"nick": "超級ChillDog", "verified": True}, 1700), ({"nick": "甲乙丙丁戊己庚", "verified": True}, 1500)]
+    rows = [("甲乙丙丁戊巳庚", 0.45, ["甲乙丙丁戊巳庚"]),
+            ("超ÉjChiIIDog", 0.50, ["超ÉjChiIIDog", "超ÉjChIIIDog"]),
+            ("完全不同", 0.56, ["完全不同"])]
+    assert S.match_mates(rows, mates) == {1: 0, 0: 1}
+    assert S.match_mates([("完全不同", 0.5, [])], mates) == {}

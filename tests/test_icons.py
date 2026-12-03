@@ -153,3 +153,12 @@ def test_worker_learns_voice_icons_on_early_leave(db):
     w.tracker.last_sides = ([("阿乙", 0.45, ["阿乙"], None, [fake_icon(1)])], [])
     w._queue_icons()
     assert len(w.icon_queue) == 1 and len(S.load_icon_queue()) == 1
+
+
+def test_lookalike_needs_both_templates_and_margin(db, monkeypatch):
+    """長得像的一對（用假圖示 1、2 模擬）：對方沒樣板或領先不夠時不採用圖示。"""
+    monkeypatch.setattr(icons, "LOOKALIKE", {1: 3, 3: 1, 0: 2, 2: 0})
+    assert icons.classify(fake_icon(1), "side") is None          # 3 沒有樣板 → 交給近期紀錄
+    assert icons.classify(fake_icon(0), "side") == 0             # 0、2 都有樣板且差很多 → 採用
+    monkeypatch.setattr(icons, "LOOKALIKE_MARGIN", 1.5)
+    assert icons.classify(fake_icon(0), "side") is None          # 領先不夠 → 不採用

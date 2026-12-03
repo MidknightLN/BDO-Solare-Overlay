@@ -250,3 +250,41 @@ def test_header_from_my_name():
     lay = L.Layout(2560, 1369, 1.0)
     hx, hy = lay.header_from_me(1877 / 2560, 181 / 1369)          # 實測：名字在標題左下角右 50、下 47 像素
     assert abs(hx * 2560 - 1826) <= 4 and abs(hy * 1369 - 134) <= 4
+
+
+def test_bar_colors_without_voice_panel_is_not_waiting(monkeypatch):
+    # 場外的畫面剛好有紅藍顏色（被當成比分條）、沒有等待文字也沒有語音面板 → 不算進場
+    t = d.MatchTracker("me")
+    s = Script(monkeypatch, [{"wait": False, "panel": False}] * 6)
+    assert "waiting" not in kinds(s.run(t)) and t.state == d.IDLE
+
+
+def test_bar_colors_on_outside_server_is_not_waiting(monkeypatch):
+    # 場外記下的伺服器（巴雷諾斯-3），之後紅藍顏色誤判時右上角還是它 → 不算進場（就算語音面板誤判也一樣）
+    t = d.MatchTracker("me")
+    out = {"bars": False, "server": "巴雷諾斯一3"}
+    fake = {"wait": False, "server": "巴雷諾斯一3"}
+    s = Script(monkeypatch, [out] * 2 + [fake] * 5)
+    assert "waiting" not in kinds(s.run(t)) and t.state == d.IDLE
+
+
+def test_arena_server_differs_from_outside_enters_waiting(monkeypatch):
+    # 真的進場：右上角換成競技場的伺服器（馬羅尼-2）→ 照常判定等待入場
+    t = d.MatchTracker("me")
+    s = Script(monkeypatch, [{"bars": False, "server": "巴雷諾斯一3"}] * 2
+               + [{"wait": False, "server": "馬羅尼一2", "names": ["甲乙丙"]}] * 3)
+    assert "waiting" in kinds(s.run(t))
+
+
+def test_is_arena_server_ignores_number_and_ocr_drops():
+    for s in ("馬羅尼一2", "馬羅尼-5", "馬一2", "馬它一2", "馬羅戹一2", "馬尼一1"):
+        assert d.is_arena_server(s), s
+    for s in ("巴雷諾斯一3", "巴一3", "梅迪亞-1", "卡爾佩恩一2"):
+        assert not d.is_arena_server(s), s
+
+
+def test_other_outside_server_is_not_waiting_even_unseen(monkeypatch):
+    # 場外伺服器沒記過（直接開程式）、紅藍顏色誤判：右上角不是馬羅尼 → 不算進場
+    t = d.MatchTracker("me")
+    s = Script(monkeypatch, [{"wait": False, "server": "梅迪亞一1"}] * 5)
+    assert "waiting" not in kinds(s.run(t)) and t.state == d.IDLE

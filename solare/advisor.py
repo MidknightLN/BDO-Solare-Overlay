@@ -164,7 +164,7 @@ RULES = {
 }
 
 # 其他語言的遊戲畫面關鍵字（config.json 的 "keywords"，加在內建繁中關鍵字之後）
-KEYWORDS = {"waiting": [], "voice_panel": [], "solare_panel": []}
+KEYWORDS = {"waiting": [], "voice_panel": [], "solare_panel": [], "arena_server": []}
 
 # 各種提醒的開關（config.json 的 "hints"）
 HINTS = {

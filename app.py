@@ -107,6 +107,7 @@ class Worker(QObject):
         self.my_rating_val = my_rating or profile.get("rating")   # 自己的分數（遊戲面板讀到的優先）
         self.hwnd = None
         self.known = []   # 本場已查過的玩家 [(資料, 分數)]，開打後沿用
+        self.mates = [None, None]   # 等待時確定的兩位隊友 [(資料, 分數)]（含手動改名），開打後我方欄優先對到他們
         self.aliases = {}  # 本場使用者手動改正的名字 {OCR 讀到的錯字: 改正後的名字}
         self.refresh_tries = 0
         self.next_refresh = 0.0
@@ -315,6 +316,7 @@ class Worker(QObject):
                 self._log_event(kind)
             if kind == "waiting":
                 self.known, self.aliases, self.sides_state = [], {}, None
+                self.mates = [None, None]
                 self.waiting.emit()
                 self.status.emit(T("reading_names"))
             elif kind == "teammates":
@@ -353,6 +355,12 @@ class Worker(QObject):
             """每一列的寫法前面加上「最可能是哪個遇過的人」。"""
             return [(r[0], r[1], names.expand([r[2] or [r[0]]], self.my_nick)[0], *r[3:]) for r in rows]
         mine_rows, enemy_rows = with_known(mine_rows), with_known(enemy_rows)
+        # 我方欄除了自己就是等待時確定的兩位隊友：名字相近就直接用（OCR 讀錯字不會另外查成別人）
+        sure = [m for m in self.mates if m and m[0].get("verified")]
+        paired = S.match_mates(mine_rows, sure)
+        mine_fixed = [(S.with_icon_class(sure[j][0], r[3] if len(r) > 3 else None), sure[j][1], r[1])
+                      for i, r in enumerate(mine_rows) if (j := paired.get(i)) is not None]
+        mine_rows = [r for i, r in enumerate(mine_rows) if i not in paired]
 
         def side(rows):
             try:
@@ -363,9 +371,10 @@ class Worker(QObject):
                 return [({**S.card_from_matches(r[0], []), "verified": False, "failed": True}, None, r[1])
                         for r in rows]
         try:
-            mine, enemy = side(mine_rows), side(enemy_rows)
+            mine, enemy = side(mine_rows) if mine_rows else [], side(enemy_rows)
         finally:
             A.set_deadline(None)
+        mine = sorted(mine_fixed + mine, key=lambda x: x[2])
         if me_y is not None:
             try:
                 mine.append((self._my_card(), self.my_rating_val, me_y))
@@ -402,9 +411,21 @@ class Worker(QObject):
             A.set_deadline(None)
         if card.get("verified"):
             names.remember_alias(old["nick"], card["nick"])
-        if old.get("class_src") == "icon":
+        if old.get("class_manual"):
+            card = S.with_manual_class(card, (old["class"], old["branch"]) if old["class"] is not None else None)
+        elif old.get("class_src") == "icon":
             card = S.with_icon_class(card, old["class"])
         self.sides_state[1][idx] = (card, rating, y)
+        self._emit_sides()
+
+    @Slot(int, object)
+    def set_enemy_class(self, idx, choice):
+        """使用者手動選對手職業（開打後）：不查 API，用他已查到的近期紀錄重算該職業的比例與勝率。"""
+        if not self.sides_state or not (0 <= idx < len(self.sides_state[1])):
+            return
+        card, rating, y = self.sides_state[1][idx]
+        self._log_event(f"手動選職業 對手第{idx + 1}位 → {A.class_label(*choice) if choice else '?'}")
+        self.sides_state[1][idx] = (S.with_manual_class(card, choice), rating, y)
         self._emit_sides()
 
     def _resolve(self, candidates):
@@ -430,6 +451,7 @@ class Worker(QObject):
                     ratings.append(None)
         finally:
             A.set_deadline(None)
+        self.mates = [(m, r) for m, r in zip(mates, ratings)][:2] + [None] * (2 - min(2, len(mates)))
         self.mates_ready.emit(mates, ratings, err)
 
     @Slot(int, str, str)
@@ -443,6 +465,8 @@ class Worker(QObject):
             t, r = S.lookup(nick, self.known, self.status.emit)   # 查過就沿用，不重複查
             if t.get("verified"):
                 names.remember_alias(old, t["nick"])            # 永久記住：下次 OCR 讀成 old 就直接查改正的名字
+            if 0 <= idx < 2:
+                self.mates[idx] = (t, r)
             self.mate_updated.emit(idx, t, r)
             verified = {m["nick"] for m, _ in self.known if m.get("verified")}
             if len(verified) >= 2:
@@ -463,6 +487,54 @@ def class_items():
 
 def branch_items():
     return [(T("awakening"), A.AWAKENING), (T("succession"), A.SUCCESSION)]
+
+
+def class_combos():
+    """職業下拉（第一層）＋覺醒／繼承下拉（第二層，選了職業才能選）。"""
+    cls = QComboBox()
+    for label, code in class_items():
+        cls.addItem(label, code)
+    cls.setMaxVisibleItems(16)
+    cls.setSizeAdjustPolicy(QComboBox.AdjustToContents)   # 寬度跟著最長的職業名稱，不會被截斷
+    br = QComboBox()
+    for label, code in branch_items():
+        br.addItem(label, code)
+    br.setEnabled(False)
+    br.setSizeAdjustPolicy(QComboBox.AdjustToContents)
+    br.setMinimumWidth(78)                  # 「覺醒」「繼承」兩個字加下拉箭頭
+    return cls, br
+
+
+def combo_choice(cls, br):
+    """兩層下拉目前選的職業 → (職業, 分支)；職業選「未知」回傳 None。單一型態職業分支固定，其他沒選分支時預設覺醒。"""
+    c = cls.currentData()
+    if c is None:
+        return None
+    if c in A.SINGLE_FORM:
+        return c, A.SINGLE_FORM[c]
+    if br.currentIndex() < 0:
+        set_combo(br, A.AWAKENING)
+    return c, br.currentData()
+
+
+def show_class(cls, br, c, b):
+    """把 (職業, 分支) 顯示到兩層下拉（不觸發訊號）；職業未知或單一型態時分支空白、不能選。"""
+    set_combo(cls, c)
+    has_branch = c is not None and c not in A.SINGLE_FORM
+    br.setEnabled(has_branch)
+    if has_branch:
+        set_combo(br, b)
+    else:
+        br.blockSignals(True)
+        br.setCurrentIndex(-1)
+        br.blockSignals(False)
+
+
+def set_info(label, text):
+    """隊友／對手那一行的資訊：最小寬度設成整行文字的寬度，懸浮面板會跟著變寬，不會被右邊的按鈕蓋住。
+    （有自動換行的原因文字時，Qt 算出的懸浮面板寬度會比這一行需要的窄）"""
+    label.setText(text)
+    label.setMinimumWidth(label.sizeHint().width())
 
 
 def set_combo(combo, value):
@@ -495,6 +567,7 @@ VERDICT_STYLE = {          # "退出" 是內部值（＝有提醒），畫面只
 class Overlay(QWidget):
     refetch = Signal(int, str, str)   # 位置、原本的名字（OCR 讀到的）、改正後的名字
     refetch_enemy = Signal(int, str)   # 開打後修改對手名字：第幾位、改正後的名字
+    enemy_class = Signal(int, object)  # 開打後手動選對手職業：第幾位、(職業, 分支) 或 None
     opacity_changed = Signal(int)      # 透明度拉條（30～100%）
 
     def __init__(self, cfg, profile):
@@ -569,17 +642,7 @@ class Overlay(QWidget):
             name.setPlaceholderText(T("name_placeholder"))
             # 只有按 Enter 才查詢（離開輸入框不送出，避免遊戲移動鍵 WASD 誤打進來被當成名字查）
             name.returnPressed.connect(lambda i=i: self._name_edited(i))
-            cls = QComboBox()                       # 第一層：職業
-            for label, code in class_items():
-                cls.addItem(label, code)
-            cls.setMaxVisibleItems(16)
-            cls.setSizeAdjustPolicy(QComboBox.AdjustToContents)   # 寬度跟著最長的職業名稱，不會被截斷
-            br = QComboBox()                        # 第二層：覺醒／繼承
-            for label, code in branch_items():
-                br.addItem(label, code)
-            br.setEnabled(False)
-            br.setSizeAdjustPolicy(QComboBox.AdjustToContents)
-            br.setMinimumWidth(78)                  # 「覺醒」「繼承」兩個字加下拉箭頭
+            cls, br = class_combos()
             cls.currentIndexChanged.connect(lambda _, i=i: self._class_edited(i))
             br.currentIndexChanged.connect(lambda _, i=i: self._class_edited(i))
             info = QLabel()
@@ -598,7 +661,7 @@ class Overlay(QWidget):
             self.rows.append((name, cls, br, grab, info))
         lay.addLayout(grid)
 
-        # 開打後：對手（名字讀錯可以改）
+        # 開打後：對手（名字讀錯可以改、職業認錯可以選）
         self.enemy_header = QLabel(T("enemies_header"), objectName="reason")
         self.enemy_header.setVisible(False)
         lay.addWidget(self.enemy_header)
@@ -608,13 +671,18 @@ class Overlay(QWidget):
             name = QLineEdit()
             name.setMinimumWidth(170)
             name.returnPressed.connect(lambda i=i: self._enemy_edited(i))
+            cls, br = class_combos()
+            cls.currentIndexChanged.connect(lambda _, i=i: self._enemy_class_edited(i))
+            br.currentIndexChanged.connect(lambda _, i=i: self._enemy_class_edited(i))
             info = QLabel()
             egrid.addWidget(name, i, 0)
-            egrid.addWidget(info, i, 1)
-            name.setVisible(False)
-            info.setVisible(False)
-            self.enemy_rows.append((name, info))
-        egrid.setColumnStretch(1, 1)
+            egrid.addWidget(cls, i, 1)
+            egrid.addWidget(br, i, 2)
+            egrid.addWidget(info, i, 3)
+            for w in (name, cls, br, info):
+                w.setVisible(False)
+            self.enemy_rows.append((name, cls, br, info))
+        egrid.setColumnStretch(3, 1)
         lay.addLayout(egrid)
         self.enemies = []
 
@@ -645,6 +713,21 @@ class Overlay(QWidget):
     def mousePressEvent(self, e):
         if e.button() == Qt.LeftButton:
             self._drag = e.globalPosition().toPoint() - self.frameGeometry().topLeft()
+
+    def _fit(self):
+        """依內容縮放：寬度至少要放得下每一列（面板的最小寬度），高度依換行後的內容。
+        內層版面的尺寸要等 Qt 處理完版面更新才準，所以先縮放一次，事件處理完再縮放一次。"""
+        self._fit_now()
+        QTimer.singleShot(0, self._fit_now)
+
+    def _fit_now(self):
+        self.layout().activate()
+        hint = self.sizeHint()
+        panel = self.layout().itemAt(0).widget()
+        # 視窗有自訂最小寬度，Qt 不會自動套用版面的最小寬度，所以自己取較大的
+        w = max(hint.width(), panel.minimumSizeHint().width(), self.minimumWidth())
+        h = self.heightForWidth(w)
+        self.resize(w, max(h if h > 0 else hint.height(), self.minimumHeight()))
 
     def _opacity_edited(self, v):
         self.opacity.setToolTip(T("opacity_tip", v=v))
@@ -790,19 +873,20 @@ class Overlay(QWidget):
         self.enemies = enemy
         self.enemy_header.setVisible(True)
         self._update_mini()
-        for k, (name, info) in enumerate(self.enemy_rows):
+        for k, (name, cls, br, info) in enumerate(self.enemy_rows):
             if k >= len(enemy):
-                name.setVisible(False)
-                info.setVisible(False)
+                for w in (name, cls, br, info):
+                    w.setVisible(False)
                 continue
             card, r, _ = enemy[k]
             if not name.hasFocus():
                 name.setText(card["nick"])
-            info.setText("  ".join(t for t, _, _ in card_segments(card, r) if t.strip() != card["nick"]))
-            name.setVisible(True)
-            info.setVisible(True)
+            show_class(cls, br, card["class"], card["branch"])
+            set_info(info, "  ".join(t for t, _, _ in card_segments(card, r) if t.strip() != card["nick"]))
+            for w in (name, cls, br, info):
+                w.setVisible(True)
         self.layout().activate()
-        self.resize(self.sizeHint())
+        self._fit()
         self.schedule_obs()
 
     def set_compact(self, compact):
@@ -815,7 +899,7 @@ class Overlay(QWidget):
         self.mini.setVisible(compact)
         self._update_mini()
         self.layout().activate()
-        self.resize(self.sizeHint())
+        self._fit()
         self.schedule_obs()
 
     def _update_mini(self):
@@ -832,13 +916,14 @@ class Overlay(QWidget):
     def _clear_enemies(self):
         self.enemies = []
         self.enemy_header.setVisible(False)
-        for name, info in self.enemy_rows:
+        for name, cls, br, info in self.enemy_rows:
             name.clear()
             info.clear()
-            name.setVisible(False)
-            info.setVisible(False)
+            show_class(cls, br, None, None)
+            for w in (name, cls, br, info):
+                w.setVisible(False)
         self.layout().activate()
-        self.resize(self.sizeHint())
+        self._fit()
 
     def _enemy_edited(self, i):
         nick = self.enemy_rows[i][0].text().strip()
@@ -846,6 +931,12 @@ class Overlay(QWidget):
             self.status.setText(T("requery", nick=nick))
             self.refetch_enemy.emit(i, nick)
         self.return_focus_to_game()
+
+    def _enemy_class_edited(self, i):
+        """手動選對手職業：交給偵測執行緒更新這位對手的資料，血條旁資訊跟著重畫。"""
+        if i < len(self.enemies):
+            _, cls, br, _ = self.enemy_rows[i]
+            self.enemy_class.emit(i, combo_choice(cls, br))
 
     def _name_edited(self, i):
         nick = self.rows[i][0].text().strip()
@@ -892,15 +983,7 @@ class Overlay(QWidget):
     def _class_edited(self, i):
         self._ensure_mates()
         _, cls, br, _, _ = self.rows[i]
-        c = cls.currentData()
-        if c is None:
-            choice = None
-        elif c in A.SINGLE_FORM:                      # 單一型態：分支固定
-            choice = (c, A.SINGLE_FORM[c])
-        else:
-            if br.currentIndex() < 0:                 # 從未知／單一型態換過來：預設覺醒
-                set_combo(br, A.AWAKENING)
-            choice = (c, br.currentData())
+        choice = combo_choice(cls, br)
         self.mates[i]["class"], self.mates[i]["branch"] = choice if choice else (None, None)
         self.mates[i]["class_manual"] = True
         self.manual_class[self.mates[i]["nick"]] = choice   # 第二位隊友出現、名單重整時保留
@@ -934,15 +1017,7 @@ class Overlay(QWidget):
         for (name, cls, br, grab, info), m, r in zip(self.rows, self.mates, self.ratings):
             if not name.hasFocus():            # 使用者正在輸入時不要覆蓋
                 name.setText(m["nick"])
-            set_combo(cls, m["class"])
-            has_branch = m["class"] is not None and m["class"] not in A.SINGLE_FORM
-            br.setEnabled(has_branch)
-            if has_branch:
-                set_combo(br, m["branch"])
-            else:                              # 職業未知或單一型態：分支顯示空白
-                br.blockSignals(True)
-                br.setCurrentIndex(-1)
-                br.blockSignals(False)
+            show_class(cls, br, m["class"], m["branch"])
             badge, color = grab_badge(m)
             grab.setText(badge)
             grab.setStyleSheet(f"color: {color}; font-weight: bold;")
@@ -960,7 +1035,7 @@ class Overlay(QWidget):
                 parts.append(T("compat_none"))
             if not m.get("verified"):
                 parts.append(T("not_found_edit"))
-            info.setText("  ".join(parts))
+            set_info(info, "  ".join(parts))
         for k, btn in enumerate(self.black_btns):   # 黑名單按鈕：已標記的顯示紅色「取消標記」
             black = k < len(self.mates) and S.is_blacklisted(self.mates[k]["nick"], self.blacklist)
             btn.setText(T("unmark") if black else T("mark"))
@@ -971,7 +1046,7 @@ class Overlay(QWidget):
         for w in (self.reasons, *[r[4] for r in self.rows]):
             w.updateGeometry()
         self.layout().activate()
-        self.resize(self.sizeHint())
+        self._fit()
         self.schedule_obs()
 
         if not self.deciding:     # 賽後才重算（相性更新、讀到新分數）：只更新畫面，不登記判斷
@@ -1263,6 +1338,7 @@ class OverlayController(QObject):
         worker.sides_ready.connect(canvas.on_sides)
         worker.sides_ready.connect(overlay.on_sides)        # 對手列在懸浮面板，可修改名字
         overlay.refetch_enemy.connect(worker.refetch_enemy)
+        overlay.enemy_class.connect(worker.set_enemy_class)
         worker.left.connect(canvas.clear)
         worker.waiting.connect(canvas.clear)
         worker.game_focus.connect(canvas.set_game_focus)
