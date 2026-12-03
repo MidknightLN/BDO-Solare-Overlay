@@ -196,3 +196,24 @@ def test_close_action(app, monkeypatch, setting, answer, expect):
         assert w.cb_close.currentData() == answer[0]
     elif setting == "ask":
         assert cfg["close_action"] == "ask"
+
+
+def test_controller_opacity_clamped(app):
+    import app as APP
+    from PySide6.QtWidgets import QWidget
+    c = APP.OverlayController({})
+    c.overlay, c.canvas = QWidget(), None
+    c.set_opacity(5)
+    assert abs(c.overlay.windowOpacity() - 0.3) < 0.01
+
+
+def test_overlay_opacity_slider(app, monkeypatch):
+    import app as APP
+    saved = []
+    monkeypatch.setattr(APP, "save_config", lambda c, keys: saved.append(list(keys)))
+    o = APP.Overlay({"opacity": 10}, {"nick": "TestUser"})
+    assert o.opacity.value() == 30                    # 太低的值拉回下限
+    got = []
+    o.opacity_changed.connect(got.append)
+    o.opacity.setValue(70)
+    assert got == [70] and o.cfg["opacity"] == 70 and ["opacity"] in saved

@@ -83,7 +83,8 @@ def class_table(ms, nick, side="allies", k=None, use_matrix=True):
     """隊友（side="allies"）或對手（"enemies"）的職業：同場出現時你的勝率比平時高或低多少。
     同一場兩位同職業只算一次。
     big＝大數據相性表的勝率差（你這場用的職業對上這個職業；各場平均）；
-    調整後＝(勝率差 × 場數 + 先驗 × k) / (場數 + k)，先驗＝大數據值（也依它的場數往 0 收斂），沒有大數據時為 0。"""
+    調整後＝(勝率差 × 場數 + 先驗 × k) / (場數 + k)。對手：先驗＝大數據值（也依它的場數往 0 收斂），沒有大數據時為 0；
+    隊友：先驗固定為 0（大數據的隊友相性預測不了之後的勝負），沒同隊過的職業調整後為 None，只列大數據值。"""
     k = A.RULES["shrink_k"] if k is None else k
     if not ms:
         return []
@@ -102,7 +103,8 @@ def class_table(ms, nick, side="allies", k=None, use_matrix=True):
             if use_matrix and my_key:
                 v, n_big = A.matrix_value(my_key, f"{c[0]}:{c[1]}", side_key)
                 if n_big:
-                    s[2] += v * n_big / (n_big + k)
+                    if side_key == "enemies":
+                        s[2] += v * n_big / (n_big + k)
                     s[3] += v
                     s[4] += 1
     rows = []
@@ -123,8 +125,11 @@ def class_table(ms, nick, side="allies", k=None, use_matrix=True):
                 if (c, b) in stat or not n_big:
                     continue
                 rows.append({"cls": c, "branch": b, "n": 0, "w": 0, "wr": None, "diff": None,
-                             "adj": v * n_big / (n_big + k), "conf": 0.0, "level": "low", "big": v})
-    rows.sort(key=lambda r: r["adj"], reverse=True)
+                             "adj": v * n_big / (n_big + k) if side_key == "enemies" else None,
+                             "conf": 0.0, "level": "low", "big": v})
+    # 有調整後數值的排前面（大到小），沒同隊過的隊友職業依大數據排在後面
+    rows.sort(key=lambda r: (r["adj"] is not None, r["adj"] if r["adj"] is not None else r["big"] or 0),
+              reverse=True)
     return rows
 
 

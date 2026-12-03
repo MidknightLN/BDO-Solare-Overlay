@@ -525,12 +525,6 @@ def build_profile(nick, refs=(), total=200, min_rating=None, current_rating=None
         prior_zero[0] += rp["zero_grab"][0] * rp["zero_grab"][1]
         prior_zero[1] += rp["zero_grab"][1]
 
-    # 大數據相性表（各職業前段玩家）：跟參考玩家一起當先驗
-    my_key = f"{me['my_class'][0]}:{me['my_class'][1]}"
-    for key, (v, n) in class_matrix().get("mates", {}).get(my_key, {}).items():
-        prior_cls[key][0] += v * n
-        prior_cls[key][1] += n
-
     adj = {}
     for key in set(me["class"]) | set(prior_cls):
         own, n = me["class"].get(key, [0.0, 0])

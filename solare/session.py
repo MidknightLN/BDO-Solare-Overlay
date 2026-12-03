@@ -219,7 +219,7 @@ def refresh_profile(profile):
     API 還沒出現新場次 → 回傳 None（呼叫端稍後再試）；有新場次 → 回傳重建並存檔的新個人檔案。"""
     from solare import history
     nick = profile["nick"]
-    p = profile.get("params") or {"refs": profile.get("refs", []), "total": 600, "min_rating": 1350}
+    p = profile.get("params") or {"refs": profile.get("refs", []), "total": 600, "min_rating": None}
     before = history.latest_record(nick)
     history.update(nick, p["total"])
     if history.latest_record(nick) == before:
@@ -230,19 +230,12 @@ def refresh_profile(profile):
 
 
 def compat_value(profile, cls, branch):
-    """你（目前職業）跟這個職業同隊的相性（調整後勝率差）：個人檔案有就用（已往大數據收斂），
-    沒有就用大數據相性表（依它的場數往 0 收斂）；職業未知或都沒資料回傳 None。"""
+    """你（目前職業）跟這個職業同隊的相性（調整後勝率差），只用你自己同隊過的場次；
+    職業未知或沒同隊過回傳 None（懸浮面板顯示「無紀錄」）。"""
     if cls is None or branch is None:
         return None
-    key = f"{cls}:{branch}"
-    adj = (profile or {}).get("class_adj", {}).get(key)
-    if adj:
-        return adj[0]
-    mc = (profile or {}).get("my_class")
-    if not mc:
-        return None
-    v, n = A.matrix_value(f"{mc[0]}:{mc[1]}", key)
-    return v * n / (n + A.RULES["shrink_k"]) if n else None
+    adj = (profile or {}).get("class_adj", {}).get(f"{cls}:{branch}")
+    return adj[0] if adj and adj[1] > 0 else None
 
 
 def is_blacklisted(nick, blacklist):

@@ -647,14 +647,15 @@ class MainWindow(QWidget):
         self._fill_rules(ms, nick)
         lv = {"low": T("an_conf_low"), "mid": T("an_conf_mid"), "high": T("an_conf_high")}
         for table, side in ((self.tb_mates, "allies"), (self.tb_enemies, "enemies")):
-            fill_table(table, [[NumItem(A.class_label(r["cls"], r["branch"]), r["adj"]),
+            fill_table(table, [[NumItem(A.class_label(r["cls"], r["branch"]), -1 if r["adj"] is None else r["adj"]),
                                 NumItem(str(r["n"]), r["n"]),
                                 NumItem("-" if r["wr"] is None else f"{r['wr']:.0%}", r["wr"] or 0),
                                 NumItem("-" if r["diff"] is None else f"{r['diff']:+.0%}", r["diff"] or 0,
                                         None if r["diff"] is None else signed_color(r["diff"])),
                                 NumItem("-" if r["big"] is None else f"{r['big']:+.0%}", r["big"] or 0,
                                         None if r["big"] is None else signed_color(r["big"])),
-                                NumItem(f"{r['adj']:+.1%}", r["adj"], signed_color(r["adj"])),
+                                NumItem("-" if r["adj"] is None else f"{r['adj']:+.1%}", -1 if r["adj"] is None else r["adj"],
+                                        None if r["adj"] is None else signed_color(r["adj"])),
                                 NumItem(lv[r["level"]], r["conf"])]
                                for r in AN.class_table(ms, nick, side)])
         z = AN.zero_grab(ms, nick)

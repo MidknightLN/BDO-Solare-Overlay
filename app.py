@@ -18,7 +18,7 @@ import sys
 from PySide6.QtCore import QMetaObject, QObject, QPoint, QThread, QTimer, Qt, Signal, Slot
 from PySide6.QtGui import QAction, QColor, QFont, QFontMetrics, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (QApplication, QComboBox, QGridLayout, QHBoxLayout, QLabel,
-                               QLineEdit, QMenu, QPushButton, QSystemTrayIcon, QVBoxLayout, QWidget)
+                               QLineEdit, QMenu, QPushButton, QSlider, QSystemTrayIcon, QVBoxLayout, QWidget)
 
 from solare import advisor as A
 from solare import icons
@@ -461,6 +461,8 @@ QLineEdit, QComboBox { background: #262a33; color: #e6e6e6; border: 1px solid #3
                        border-radius: 3px; padding: 1px 4px; font-size: 13px; }
 QPushButton { background: #262a33; color: #e6e6e6; border: 1px solid #3a3f4b;
               border-radius: 3px; padding: 1px 6px; font-size: 12px; }
+QSlider::groove:horizontal { height: 4px; background: #3a3f4b; border-radius: 2px; }
+QSlider::handle:horizontal { width: 10px; margin: -4px 0; background: #9aa0a6; border-radius: 5px; }
 """
 VERDICT_STYLE = {          # "退出" 是內部值（＝有提醒），畫面只顯示提醒文字
     "打": ("ok", "#4cc26b"),
@@ -472,6 +474,7 @@ VERDICT_STYLE = {          # "退出" 是內部值（＝有提醒），畫面只
 class Overlay(QWidget):
     refetch = Signal(int, str, str)   # 位置、原本的名字（OCR 讀到的）、改正後的名字
     refetch_enemy = Signal(int, str)   # 開打後修改對手名字：第幾位、改正後的名字
+    opacity_changed = Signal(int)      # 透明度拉條（30～100%）
 
     def __init__(self, cfg, profile):
         super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
@@ -518,7 +521,14 @@ class Overlay(QWidget):
         collapse = QPushButton(T("collapse"))
         collapse.setCursor(Qt.PointingHandCursor)
         collapse.clicked.connect(lambda: self.set_compact(True))
+        # 透明度拉條：拉了就生效並存檔（懸浮面板與血條旁資訊一起變）
+        self.opacity = QSlider(Qt.Horizontal, minimum=30, maximum=100, singleStep=5, pageStep=10)
+        self.opacity.setFixedWidth(70)
+        self.opacity.setValue(max(30, min(100, int(cfg.get("opacity", 100)))))
+        self.opacity.setToolTip(T("opacity_tip", v=self.opacity.value()))
+        self.opacity.valueChanged.connect(self._opacity_edited)
         top.addWidget(self.me_line, 1)
+        top.addWidget(self.opacity)
         top.addWidget(collapse)
         lay.addLayout(top)
         self.verdict = QLabel(objectName="verdict")
@@ -614,6 +624,12 @@ class Overlay(QWidget):
     def mousePressEvent(self, e):
         if e.button() == Qt.LeftButton:
             self._drag = e.globalPosition().toPoint() - self.frameGeometry().topLeft()
+
+    def _opacity_edited(self, v):
+        self.opacity.setToolTip(T("opacity_tip", v=v))
+        self.cfg["opacity"] = v
+        save_config(self.cfg, ["opacity"])
+        self.opacity_changed.emit(v)
 
     def mouseMoveEvent(self, e):
         if self._drag is not None:
@@ -919,6 +935,8 @@ class Overlay(QWidget):
             cv = S.compat_value(self.profile, m["class"], m["branch"])   # 這場隊友職業跟你的相性
             if cv is not None:
                 parts.append(T("compat", v=f"{cv:+.0%}"))
+            elif m["class"] is not None:
+                parts.append(T("compat_none"))
             if not m.get("verified"):
                 parts.append(T("not_found_edit"))
             info.setText("  ".join(parts))
@@ -1173,6 +1191,13 @@ class OverlayController(QObject):
     def running(self):
         return self.thread is not None and not self.busy
 
+    def set_opacity(self, percent):
+        """懸浮面板與血條旁資訊的不透明度（30～100%）；overlay 沒開時下次開啟套用。"""
+        v = max(30, min(100, int(percent))) / 100
+        for w in (self.overlay, self.canvas):
+            if w is not None:
+                w.setWindowOpacity(v)
+
     def start(self):
         """開啟 overlay；回傳錯誤訊息（None＝成功或已在背景處理）。"""
         if self.thread is not None or self.busy:
@@ -1201,6 +1226,7 @@ class OverlayController(QObject):
         worker.moveToThread(thread)
         thread.started.connect(worker.start)
         worker.status.connect(overlay.on_status)
+        overlay.opacity_changed.connect(self.set_opacity)
         worker.me_summary.connect(overlay.on_me)
         worker.waiting.connect(overlay.on_waiting)
         worker.mates_ready.connect(overlay.on_mates)
@@ -1242,6 +1268,7 @@ class OverlayController(QObject):
         overlay.show()
         overlay.set_shown(False)
         self.overlay, self.canvas, self.worker, self.thread = overlay, canvas, worker, thread
+        self.set_opacity(self.cfg.get("opacity", 100))
         from solare import capture
         capture.ALLOW_FG.update({int(overlay.winId()), int(canvas.winId())})   # 在懸浮面板上修改時照常偵測
         thread.start()
