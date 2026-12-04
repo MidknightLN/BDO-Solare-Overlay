@@ -599,6 +599,7 @@ class MainWindow(QWidget):
                                     wordWrap=True, styleSheet="color: gray;"))
             bl.addWidget(table)
             self.tabs.addTab(box, T(key))
+        self.tabs.addTab(self._review_tab(), T("an_tab_review"))
         lay.addLayout(top)
         lay.addLayout(filt)
         lay.addWidget(self.lbl_overview)
@@ -606,6 +607,94 @@ class MainWindow(QWidget):
         lay.addWidget(self.chart_view, 2)
         lay.addWidget(self.tabs, 3)
         return w
+
+    def _review_tab(self):
+        """複盤：上面每場一列（結論），點一場在下面看每個人這場 vs 他自己同職業平常的數字。"""
+        from solare import review as RV
+        box = QWidget()
+        bl = QVBoxLayout(box)
+        bl.setContentsMargins(0, 4, 0, 0)
+        bl.addWidget(QLabel(T("rv_help", n=RV.FETCH_N, k=RV.MIN_GAMES, lo=f"{-RV.LOW:.0%}", d=RV.MORE_DEATHS),
+                            wordWrap=True, styleSheet="color: gray;"))
+        self.lbl_review = QLabel(wordWrap=True)
+        bl.addWidget(self.lbl_review)
+        self.tb_rv_matches = make_table([T("rv_col_time"), T("rv_col_result"), T("rv_col_me"), T("rv_col_verdict")])
+        self.tb_rv_detail = make_table([T("rv_col_side"), T("rv_col_name"), T("an_col_class"), T("rv_col_dpm"),
+                                        T("rv_col_norm"), T("rv_col_rel"), T("rv_col_kd"), T("rv_col_cc"),
+                                        T("rv_col_share")])
+        self.tb_rv_matches.itemSelectionChanged.connect(self._show_review)
+        bl.addWidget(self.tb_rv_matches, 1)
+        bl.addWidget(self.tb_rv_detail, 1)
+        self._rv = []
+        return box
+
+    REVIEW_MAX = 100      # 複盤列表最多幾場（最新的）
+
+    def _fill_review(self, ms, nick):
+        from solare import review as RV
+        store = RV.load()
+        mine = self._an_ms or []
+        recent = sorted(ms, key=lambda m: m["record_no"], reverse=True)[:self.REVIEW_MAX]
+        self._rv = [(m, RV.review_match(m, nick, mine, store)) for m in recent]
+        rows = []
+        for i, (m, rv) in enumerate(self._rv):
+            me = next((r for r in rv if r["side"] == "me"), None)
+            rel = me["rel"] if me else None
+            low = [r for r in rv if r["side"] in ("me", "mate") and r["flag"] == "low"]
+            if not any(r["side"] == "mate" and RV.enough(r["norm"]) for r in rv) and rel is None:
+                verdict = T("rv_v_nodata")
+            elif low:
+                verdict = T("rv_v_low", who="、".join(T("rv_you") if r["side"] == "me" else r["nick"] for r in low))
+            else:
+                verdict = T("rv_v_ok")
+            item = NumItem(AN.local_time(m).strftime("%m-%d %H:%M"), m["record_no"])
+            item.setData(Qt.UserRole, i)
+            rows.append([item,
+                         NumItem(f"{T('rv_win') if m['is_winner'] else T('rv_loss')} {m.get('vary_rank_rating') or 0:+d}",
+                                 m.get("vary_rank_rating") or 0, GOOD if m["is_winner"] else BAD),
+                         NumItem("-" if rel is None else f"{rel:+.0%}", -9 if rel is None else rel,
+                                 None if rel is None else signed_color(rel)),
+                         NumItem(verdict, len(low), BAD if low else None)])
+        fill_table(self.tb_rv_matches, rows)
+        self.tb_rv_matches.sortItems(0, Qt.DescendingOrder)
+        sm = RV.summary([m for m, _ in self._rv], nick, mine, store)
+
+        def part(k, label):
+            v = sm[k]
+            if not v["n"]:
+                return T("rv_sum_none", who=label)
+            return T("rv_sum", who=label, rel=f"{v['rel']:+.0%}", dd=f"{v['dd']:+.1f}", low=v["low"], n=v["n"])
+        self.lbl_review.setText(T("rv_sum_head", n=len(self._rv)) + part("me", T("rv_you")) + "｜" + part("mate", T("rv_mates")))
+        fill_table(self.tb_rv_detail, [])
+
+    def _show_review(self):
+        from solare import review as RV
+        sel = self.tb_rv_matches.selectedItems()
+        if not sel:
+            return
+        i = self.tb_rv_matches.item(sel[0].row(), 0).data(Qt.UserRole)
+        if i is None or i >= len(self._rv):
+            return
+        side_text = {"me": T("rv_you"), "mate": T("rv_mate"), "enemy": T("rv_enemy")}
+        rows = []
+        for j, r in enumerate(self._rv[i][1]):
+            s, n = r["stats"], r["norm"]
+            if n is None:
+                norm_text = T("rv_no_norm")
+            elif not RV.enough(n):
+                norm_text = T("rv_few", n=n["n"])
+            else:
+                norm_text = f"{n['dpm'] / 1000:.1f}k"
+            kd = f"{s['k']}/{s['d']}" + (f"（{n['k']:.1f}/{n['d']:.1f}）" if RV.enough(n) else "")
+            color = BAD if r["flag"] == "low" else GOOD if r["flag"] == "high" else None
+            rows.append([NumItem(side_text[r["side"]], j), NumItem(r["nick"], j, color),
+                         NumItem(A.class_label(*s["cls"]), j),
+                         NumItem(f"{s['dpm'] / 1000:.1f}k", s["dpm"]), NumItem(norm_text, n["dpm"] if RV.enough(n) else 0),
+                         NumItem("-" if r["rel"] is None else f"{r['rel']:+.0%}", -9 if r["rel"] is None else r["rel"],
+                                 None if r["rel"] is None else signed_color(r["rel"])),
+                         NumItem(kd, s["d"], BAD if r["dd"] is not None and r["dd"] >= RV.MORE_DEATHS else None),
+                         NumItem(str(s["cc"]), s["cc"]), NumItem(f"{s['share']:.0%}", s["share"])])
+        fill_table(self.tb_rv_detail, rows, False)
 
     @Slot(int)
     def _on_page(self, row):
@@ -661,6 +750,7 @@ class MainWindow(QWidget):
         self._draw_chart(ov["series"])
         base = ov["wr"] or 0
         self._fill_rules(ms, nick)
+        self._fill_review(ms, nick)
         lv = {"low": T("an_conf_low"), "mid": T("an_conf_mid"), "high": T("an_conf_high")}
         for table, side in ((self.tb_mates, "allies"), (self.tb_enemies, "enemies")):
             fill_table(table, [[NumItem(A.class_label(r["cls"], r["branch"]), -1 if r["adj"] is None else r["adj"]),

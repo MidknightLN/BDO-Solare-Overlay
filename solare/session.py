@@ -55,10 +55,11 @@ def confusable_variants(nick, limit=2):
 
 
 def card_from_player(d):
-    """/players 回應 → (顯示資料, 目前分數)。近期場次的 allies 含本人，取出職業／分支／勝負。"""
+    """/players 回應 → (顯示資料, 目前分數)。近期場次的 allies 含本人，取出職業／分支／勝負。
+    回應可能有更多場（複盤用），這裡只看最近 RULES["recent_n"] 場。"""
     nick = d["user_nickname"]
     rows = []
-    for m in d.get("matches", []):
+    for m in d.get("matches", [])[:A.RULES["recent_n"]]:
         me = next((p for p in m.get("allies", []) if p["user_nickname"] == nick), None)
         if me:
             rows.append({"user_nickname": nick, "team": 0, "is_winner": m["is_winner"],
@@ -119,12 +120,13 @@ def lookup(nick, known, progress=lambda msg: None, try_confusable=True, exact=Fa
     hit = find_known([nick], known, exact)
     if hit:
         return hit
+    from solare import review
     progress(i18n.t("querying", names=nick))
-    d = A.fetch_player(nick, A.RULES["recent_n"])
+    d = A.fetch_player(nick, review.FETCH_N)      # 同一次請求：近 20 場給提醒用，其餘算複盤的平常數字
     if d is None and try_confusable:
         for alt in confusable_variants(nick, limit=1):
             progress(i18n.t("querying", names=alt))
-            d = A.fetch_player(alt, A.RULES["recent_n"])
+            d = A.fetch_player(alt, review.FETCH_N)
     if d is None:                       # 404：查無此人（多半是 OCR 錯字或隱藏玩家）
         card, rating = card_from_matches(nick, []), None
         card["verified"] = False
@@ -132,6 +134,10 @@ def lookup(nick, known, progress=lambda msg: None, try_confusable=True, exact=Fa
         card, rating = card_from_player(d)
         from solare import names
         names.remember_seen([card["nick"]])      # 記住遇過的人（之後 OCR 讀錯可以快速比對）
+        try:
+            review.remember(card["nick"], d.get("matches", []))
+        except (OSError, KeyError, TypeError, ValueError):
+            pass                                  # 複盤資料存不了不影響進場提醒
     known.append((card, rating))
     return card, rating
 
