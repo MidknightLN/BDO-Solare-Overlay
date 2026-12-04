@@ -81,6 +81,19 @@ def voice_crops(my_nick):
             yield stamp(p), name, icons.voice_icon(strip, sx0, sx1, yf, x1 + xf * (x2 - x1))
 
 
+def merge_samples(old, new):
+    """原本的個人樣本＋這次從截圖建的：同一個指紋只留一筆，每職業留最新的 MAX_SAMPLES 筆（截圖建的排在後面）。"""
+    out = {}
+    for c in set(old) | set(new):
+        seen, fps = set(), []
+        for fp in old.get(c, []) + new.get(c, []):
+            if tuple(fp) not in seen:
+                seen.add(tuple(fp))
+                fps.append(fp)
+        out[c] = fps[-icons.MAX_SAMPLES:]
+    return out
+
+
 def clean(fps):
     """去掉標錯的：跟該職業中位數不像的丟掉。"""
     arr = np.array(fps, np.float32)
@@ -125,6 +138,7 @@ def main():
                 samples[str(cls)] = [np.round(f.astype(np.float64), 2).tolist() for f in keep[-icons.MAX_SAMPLES:]]
             print(f"  {kind:<5} {A.CLASS_NAMES.get(cls, cls):<6} {len(keep):>4} 筆" + (f"（排除 {dropped} 筆標錯）" if dropped else ""))
         if samples:
+            samples = merge_samples(icons._load_samples(kind), samples)   # 保留原本的個人樣本（含賽後、提前離場學到的）
             icons.save_samples(kind, samples)          # 個人樣本（cache/icons/）
             icons.export_base(kind, samples)           # 附在專案的基本指紋（solare/icon_fingerprints.json）
         print(f"{kind}：{len(samples)} 個職業")

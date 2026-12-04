@@ -173,7 +173,11 @@ def class_matrix(results, season=None, players=None):
             out[side][g["key"]] = {f"{r['cls']}:{r['branch']}": [round(r["diff"], 4), r["n"]]
                                    for r in g[side + "_all"]}
     if players:
-        alt = alt_class_effect(players)
-        if alt:
-            out["rules"] = {"alt_class": alt}
+        out["rules"] = alt_rules(players)
     return out
+
+
+def alt_rules(players):
+    """相性表的 "rules"：練角在各門檻的效果（alt_class_by_max），alt_class＝預設門檻 2。"""
+    by_max = {str(k): alt_class_effect(players, max_n=k) for k in A.ALT_MAX_RANGE}
+    return {"alt_class": by_max["2"], "alt_class_by_max": {k: v for k, v in by_max.items() if v}}

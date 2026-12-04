@@ -114,7 +114,7 @@ Create a key on the Down Attack developer page (starts with `da_live_`), paste i
 The first time you click "Start overlay" in the main window, the program downloads your season's matches and builds your profile automatically (about 15 seconds); no command needed. Use the command below only to add reference players or a rating filter:
 
 ```
-.venv\Scripts\python.exe -m solare.advisor profile YourFamilyName --games 600 --min-rating 1350 --ref RefPlayerA --ref RefPlayerB
+.venv\Scripts\python.exe -m solare.advisor profile YourFamilyName --games 600 --ref RefPlayerA --ref RefPlayerB
 ```
 
 The first run fetches the whole season for you and each reference player (about 12 requests per player); later runs only fetch new matches. See "4. Analyze your class compatibility" for the parameters.
@@ -129,7 +129,8 @@ The class icon fingerprint file `solare/icon_fingerprints.json` ships with the p
 .venv\Scripts\python.exe -m tools.build_icon_fingerprints
 ```
 
-- Reads full frames in `samples/` and team-panel captures in `cache/debug/`, labeling each player's class from the local match cache
+- Reads full frames in `samples/` plus team-panel captures and voice-panel icon strips in `cache/debug/`, labeling each player's class from the local match cache
+- Merges with your existing personal samples (duplicates kept once), so samples learned after matches or early leaves are not overwritten
 - Only fingerprints are stored (edge features of the icon's central emblem, 12×12 numbers), not images
 
 ### 2. Every session
@@ -154,7 +155,7 @@ The **main window** opens (menu on the left):
 | Home | "Start overlay / Stop overlay" button, "Show / hide floating panel" and "Clear canvas (HP-bar info)" (available while the overlay runs), current state (watching / entered / in match), your rating and today's record, API calls left today |
 | Settings | Server, family name, display language, when clicking X (ask / minimize to tray / quit), API key ("Test connection" looks yourself up once to check the key, server and family name) |
 | Reminders | On/off switch and threshold for each reminder, applied as soon as you click Save; "Restore defaults" |
-| Match analysis | **Rule effects**: from your own record, how your win rate changes when each rule applies (rating gap, zero grabs, 6th+ game of a session, lost the previous two, opponents with 2+ more grabs, three opponent grabs), marked effective / no effect / too few games; "teammate learning a class" needs each teammate's own history at the time, which your record can't provide, so it shows the big-data result (marked "Big data"); whether to be reminded is up to you on the Reminders page (this tab opens automatically after your profile is first built); "Sync my matches"; filter by class, rating before the match and date; overview and rating chart; win-rate comparison by teammate class and opponent class (all classes listed, with classes you've never met filled in from big data; with a "Big data" column from the top-ranked players' compatibility table **for the server chosen in Settings**. Opponent classes lean on it when you have few games; the adjusted value for teammate classes uses only your own record (big-data teammate compatibility didn't predict later results in a time-split test), so the big-data column is for reference only; TW, NA and EU have tables so far, other servers show "none yet" and use only your own record), zero grabs and session length (game number within a session). Computed from your local records; only syncing uses the API (usually 1 call) |
+| Match analysis | **Rule effects**: from your own record, how your win rate changes when each rule applies (rating gap, zero grabs, 6th+ game of a session, lost the previous two, opponents with 2+ more grabs, three opponent grabs), marked effective / no effect / too few games; "teammate learning a class" matches the recent matches the overlay logged for each teammate on entry (`decisions.jsonl`) to the results, with a second row showing the big-data result at the same threshold (marked "Big data") for comparison; changing the threshold on the Reminders page recomputes both rows, and whether to be reminded is up to you (this tab opens automatically after your profile is first built); "Sync my matches"; filter by class, rating before the match and date; overview and rating chart; win-rate comparison by teammate class and opponent class (all classes listed, with classes you've never met filled in from big data; with a "Big data" column from the top-ranked players' compatibility table **for the server chosen in Settings**. Opponent classes lean on it when you have few games; the adjusted value for teammate classes uses only your own record (big-data teammate compatibility didn't predict later results in a time-split test), so the big-data column is for reference only; TW, NA, EU and KR have tables so far, other servers show "none yet" and use only your own record), zero grabs and session length (game number within a session). Computed from your local records; only syncing uses the API (usually 1 call) |
 | Streaming | OBS browser source switch, port, copy URL (see 3-6) |
 | About | Version, report a problem, export diagnostics |
 
@@ -209,7 +210,9 @@ The **main window** opens (menu on the left):
   - "你標記過的玩家：name" (a player you marked; blacklist)
   - "當前隊友分數落差較大，需小心" (large rating gap with a teammate, be careful)
   - "當前隊友組合 0 抓技，較為弱勢" (your team has no grab skills, at a disadvantage)
-  - "當前隊友近期勝率偏低，需小心" (teammates' recent win rate is low, be careful)
+  - "當前隊友可能在練角，需小心" (a teammate may be learning a new class, be careful)
+  - "當前隊友近期勝率偏低，需小心" (teammates' recent win rate is low, be careful; scored rule, off by default)
+  - "當前隊友相性不佳，需小心" (poor teammate compatibility; only when class scoring is on and most points came from it)
 - With no reminders it shows green "目前沒有需要特別注意的地方" (nothing to watch out for); gray "資料不足，自行判斷" (not enough data, your call) when data is missing
 - The **reasons** are listed below (which rule fired, points added or subtracted)
 - With only one teammate known, the verdict is marked "（暫定）" (provisional) and updates when the second joins the voice channel
@@ -291,7 +294,7 @@ Reminder switches and thresholds can be changed on the main window's Reminders p
 |---|---|
 | `region` | Server: TW, NA, EU, KR, JP, SA, ASIA, RU, TR |
 | `hint_language` | Overlay display language: `zh-TW` or `en` (reminders, reasons, class names, HP-bar info, menus) |
-| `rules` | Thresholds, e.g. `rating_gap_hard` (how far below you a teammate must be to trigger a reminder), `opp_gap` (how far above/below you an opponent must be to show a hint), `zero_grab_remind` (how low your zero-grab effect must be to remind). Full list: `RULES` in `solare/advisor.py` |
+| `rules` | Thresholds, e.g. `rating_gap_hard` (how far below you a teammate must be to trigger a reminder), `opp_gap` (how far above/below you an opponent must be to show a hint), `zero_grab_remind` (how low your zero-grab effect must be to remind), `alt_max` (at most how many of a teammate's last 20 matches on this class count as learning). Full list: `RULES` in `solare/advisor.py` |
 | `hints` | On/off per reminder: `blacklist`, `rating_gap`, `zero_grab`, `alt_class` (teammate learning a class), `recent_wr` (recent win rate), `opp_high` (opponent much higher, including "protect" / "stay safe"), `opp_low` (opponent much lower), `opp_alt` (opponent learning a class) |
 | `blacklist` | Blacklist (clicking "標記"/"Mark" on the floating panel also writes here) |
 | `show_in_screenshot` | When `true`, the overlay appears in screenshots (for bug reports); keep it `false` normally |
@@ -336,13 +339,13 @@ The overlay windows are excluded from capture (so they never block detection), w
 #### 4-1 Build / update your profile
 
 ```
-.venv\Scripts\python.exe -m solare.advisor profile YourFamilyName --games 600 --min-rating 1350 --ref RefPlayerA --ref RefPlayerB
+.venv\Scripts\python.exe -m solare.advisor profile YourFamilyName --games 600 --ref RefPlayerA --ref RefPlayerB
 ```
 
 | Parameter | Meaning | Suggested |
 |---|---|---|
 | `--games` | Maximum number of matches to use | `600` (about one season) |
-| `--min-rating` | Only use matches where your **pre-match rating ≥ this value** (teammate performance at low ratings is less informative) | `1350` |
+| `--min-rating` | Only use matches where your **pre-match rating ≥ this value** | Leave out (use all matches) |
 | `--ref` | **Reference players**: other players of the same class as you (e.g. same-class players on the leaderboard); repeatable. Their data fills in when your own sample for a class is small | 2–3 players |
 | `--current-rating` | Set your current rating manually when it cannot be fetched | Usually not needed |
 
@@ -373,7 +376,7 @@ Only rerun it manually when you want to change reference players or thresholds.
 Offline; reads the profile you already built:
 
 ```
-YourFamilyName 的隊友職業相性（建立於 YYYY-MM-DD HH:MM；300 場、賽前分數 ≥ 1350；參考玩家 RefPlayerA, RefPlayerB）
+YourFamilyName 的隊友職業相性（建立於 YYYY-MM-DD HH:MM；300 場；參考玩家 RefPlayerA, RefPlayerB）
 平時勝率 45.0%　我方 0 抓影響 -15.0%
 判定：自己＋參考合計 ≥ 8 場才計分；≥ +8% 加 1 分、≤ -8% 扣 1 分
 隊友職業          相性    自己    參考  判定
@@ -427,7 +430,8 @@ Example:
    建議退　：實際打 …、實際退 …
 2. 打了的場次對回結果
    建議打：… 場 … 勝 … 敗（…%），分數 +…
-3. 回測（≥ 1350 分的過去場次）
+3. 回測：過去的場次套用目前規則（不含隊友近期勝率規則）
+   場數 …
    會建議打：… 場（勝率 …%），分數 +…
    會建議退：… 場（勝率 …%），分數 -…
      └ 0 抓：… 場（…%），分數 -…
@@ -441,6 +445,18 @@ Limitations:
 - Matches you left never appear in the API, so they **only accumulate in the local log from when you started using the overlay**
 - The backtest does not include the "teammate's last-20 win rate" rule or the blacklist
 - "Leave" means leaving before the opponents' info appears, which costs no rating
+
+#### 5-1 "Teammate learning a class" from your own record
+
+On entry the overlay logs how many of each teammate's last 20 matches were on this class, and Rule effects in Match analysis matches that to the results. Matches from before you started using the overlay can be backfilled (uses the API: each teammate's history is fetched back to 20 matches before your earliest match together, a few hundred to over a thousand calls depending on how many teammates you've had):
+
+```
+.venv\Scripts\python.exe -m tools.backfill_alt
+```
+
+- Can be interrupted and resumed; cap the calls for one run with `--max` (default 1500)
+- Shares the rate limit with entry lookups and stops when today's remaining quota is low
+- When finished, it lists your result and the big-data result for thresholds 0–5
 
 ### 6. Analyze a teammate
 
@@ -481,11 +497,12 @@ About 2 requests (your matches come from the local cache). Output:
    - Based on each player's own record: some players do fine with zero-grab lineups, in which case the details just say "不提醒" (no reminder)
    - Not applied when a teammate's class is unknown
 2. **A teammate is 150+ points below you** (regardless of how high their rating is) → "當前隊友分數落差較大，需小心". Your rating comes from the in-game Solare panel, falling back to your profile, and to one API query if neither has it
-3. **A teammate may be learning a class**: the class they're on appeared ≤ 2 times in their last 20 matches (`alt_max` in `RULES`; not checked with fewer than 10 recent matches) → "當前隊友可能在練角，需小心"
+3. **A teammate may be learning a class**: the class they're on appeared ≤ 2 times in their last 20 matches (0–5 adjustable on the Reminders page, `alt_max` in `RULES`; not checked with fewer than 10 recent matches) → "當前隊友可能在練角，需小心"
    - Ratings are shared across the family, so a new class is matched at the main class's rating
-   - TW big data (869 top-ranked players): 1,542 such matches, win rate 7.3% below the player's usual; 12.7% below when the class wasn't played at all in the previous 20
+   - TW big data (869 top-ranked players): 1,542 such matches, win rate 7.3% below the player's usual; 12.6% below when the class wasn't played at all in the previous 20
    - NA big data (892 players): 1,998 such matches, 8.5% below; 12.3% below when not played at all
    - EU big data (846 players): 1,432 such matches, 5.6% below; 7.7% below when not played at all
+   - KR big data (754 players): 1,183 such matches, 5.4% below; 8.2% below when not played at all
    - The class comes from the icon; when the icon isn't recognized, their most-played class is used, which never triggers this
 
 #### Scored rules (total ≤ −2 → "當前隊友近期勝率偏低，需小心", teammates' recent win rate is low; off by default, turn it on in Reminders)
@@ -494,7 +511,8 @@ About 2 requests (your matches come from the local cache). Output:
 |---|---|
 | Each teammate with a last-20 win rate < 40% (and ≥ 10 recent matches) | −1 |
 
-- Teammate class **compatibility** is listed in the details (marked "參考", reference) and is not scored: compatibility computed from past matches does not predict later results (out-of-sample backtest split by time). Set `class_score` in `RULES` to score it
+- Teammate class **compatibility** is listed in the details (marked "參考", reference) and is not scored: compatibility computed from past matches does not predict later results (out-of-sample backtest split by time). Set `class_score` in `RULES` to score it (≥ +8% adds 1, ≤ −8% subtracts 1)
+- The total's reminder text follows what actually scored most: compatibility (or a tie) → "當前隊友相性不佳，需小心", otherwise → "當前隊友近期勝率偏低，需小心"
 
 - A teammate's class comes from the **class icon**; awakening/succession follows the branch ratio for that class in their last 20 matches. When the icon isn't recognized, their most-played class + branch over the last 20 matches is used
 - When the class is known but the branch isn't, and the two branches have different grab counts, the grab shows "抓?" and the zero-grab rule is not applied
@@ -528,6 +546,7 @@ About 2 requests (your matches come from the local cache). Output:
 | `solare/history.py` | Local match cache (only fetches new matches; re-fetches on a new season) |
 | `solare/capture.py`, `solare/ocr.py` | Screen copy, Windows OCR |
 | `tools/review_decisions.py` | Matches left / matched results / backtest |
+| `tools/backfill_alt.py` | Backfill "teammate learning a class" counts for past matches (see 5-1) |
 | `tools/player_review.py` | Analyze a teammate |
 | `tools/record_samples.py` | Record game-screen samples (for calibrating detection regions; saved to `samples/`) |
 | `tools/replay_samples.py` | Replay the detection flow on samples |
@@ -552,9 +571,12 @@ About 2 requests (your matches come from the local cache). Output:
 | `config.example.json` | Example settings file (defaults, no personal data) |
 | `cache/profile_<server>_<name>.json` | Profile (class compatibility, zero-grab effect) |
 | `cache/history_<server>_<name>.json` | Match cache (stored per server; old TW files without a server code are renamed and reused automatically) |
-| `cache/decisions.jsonl` | Per-match verdicts, query counts, recalculation log |
-| `cache/debug/` | OCR debug captures, `ocr.txt`, `events.txt` |
-| `cache/icons/` | Personal class icon samples (fingerprints, at most 40 per class) |
+| `cache/decisions.jsonl` | Per-match verdicts (including how many recent matches each teammate played on this class), query counts, recalculation log |
+| `cache/alt_counts_<server>_<name>.json`, `cache/alt_backfill_<server>/` | Backfilled teammate class counts, and the teammate matches fetched for them (only match numbers and their class) |
+| `cache/debug/` | OCR debug captures, `ocr.txt`, `events.txt` (only the last 7 days are kept at startup), `app.log` (trimmed to its last part once over 1MB) |
+| `cache/icons/` | Personal class icon samples (fingerprints, at most 40 per class); `pending.json` holds icons still waiting for that match to appear in the API |
+| `solare/class_matrix_<server>.json` | Big-data compatibility tables (TW, NA, EU, KR so far; statistics only) |
+| `cache/bulk_<server>/` | (Developer) Ranking lists and player matches fetched to build the tables |
 | `cache/names_<server>.json` | Players you've met (name and last-seen date only), OCR misread mappings; used to fix misread names, no ratings or match data, never uploaded |
 
 Tests: `.venv\Scripts\python.exe -m pytest -q tests`

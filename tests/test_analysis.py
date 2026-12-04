@@ -115,3 +115,28 @@ def test_class_table_shrinks_toward_big_data(ms, monkeypatch):
         if r["n"] and r["big"] is not None:
             prior = 0.10 * 90 / 100
             assert r["adj"] == pytest.approx((r["diff"] * r["n"] + prior * 10) / (r["n"] + 10))
+
+
+def test_alt_effect_from_decision_log(ms, monkeypatch):
+    """練角（個人）：判斷紀錄記下的 class_recent 對回場次勝負；門檻改了直接重算。"""
+    from solare import advisor as A
+    def entry(t, nicks, counts):
+        return {"time": t, "outcome": "打", "mates": [{"nick": n, "class_recent": c} for n, c in zip(nicks, counts)]}
+    log = [entry("2026-11-01 19:58:00", ["M10", "M11"], [1, 15]),     # 第 1 場（勝）：一位只玩 1 場
+           entry("2026-11-01 20:13:00", ["M20", "M21"], [3, None]),   # 第 2 場（敗）：3 場
+           entry("2026-11-03 20:58:00", ["M40", "M41"], [None, None]),  # 沒記到 → 不算
+           entry("2026-11-05 20:00:00", ["X", "Y"], [0, 0])]          # 對不到場次 → 不算
+    r = AN.alt_effect(ms, ME, log, max_n=2, k=0)
+    assert (r["n"], r["w"], r["known"]) == (1, 1, 2) and r["verdict"] == "few"
+    monkeypatch.setitem(A.RULES, "alt_max", 3)
+    r = AN.alt_effect(ms, ME, log, k=0)
+    assert (r["n"], r["w"]) == (2, 1) and r["diff"] == pytest.approx(0.5 - 0.5)
+
+
+def test_alt_effect_uses_backfill_counts(ms):
+    """回補結果優先；判斷紀錄只補回補沒有的場次。"""
+    log = [{"time": "2026-11-01 19:58:00", "outcome": "打",
+            "mates": [{"nick": "M10", "class_recent": 15}, {"nick": "M11", "class_recent": 15}]}]
+    counts = {"1": [0, None], "4": [12, 1], "3": [None, None]}
+    r = AN.alt_effect(ms, ME, log, max_n=2, k=0, counts=counts)
+    assert (r["n"], r["w"], r["known"]) == (2, 1, 2)          # 第 1 場（勝）與第 4 場（敗）

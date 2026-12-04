@@ -21,6 +21,7 @@ from collections import defaultdict
 from datetime import datetime, timedelta
 
 from solare import advisor as A
+from solare import analysis as AN
 from solare.session import LOG_PATH, similar
 
 RESULTS_PATH = os.path.join(A.CACHE_DIR, "decision_results.json")
@@ -123,19 +124,11 @@ def section_backfill(log, matches, nick, results):
     print("2. 打了的場次對回結果")
     pending = [r for r in log if r.get("outcome") == "打" and r["time"] not in results]
     for r in pending:
-        t = datetime.strptime(r["time"], "%Y-%m-%d %H:%M:%S")
-        mates = [m["nick"] for m in r.get("mates", []) if m.get("nick") not in (None, "?")]
-        for m in matches:
-            mt = local_time(m["match_date"])
-            if not (t - timedelta(minutes=5) <= mt <= t + timedelta(minutes=25)):
-                continue
-            names = [p["user_nickname"] for p in m.get("allies", [])]
-            if mates and not all(any(similar(x, n) for n in names) for x in mates):
-                continue
+        m = AN.decision_match(r, matches)
+        if m:
             me = me_in(m, nick)
             results[r["time"]] = {"record_no": m["record_no"], "is_winner": m["is_winner"],
                                   "vary": me.get("vary_rank_rating") if me else None}
-            break
     if pending:
         with open(RESULTS_PATH, "w", encoding="utf-8") as f:
             json.dump(results, f, ensure_ascii=False, indent=1)
@@ -211,7 +204,7 @@ def main():
     ap = argparse.ArgumentParser(description="判斷紀錄分析（資料來源：Down Attack）")
     ap.add_argument("nick")
     ap.add_argument("--pages", type=int, default=12, help="回測抓幾頁自己的場次（每頁 50）")
-    ap.add_argument("--min-rating", type=int, default=1350, help="回測只看賽前分數 ≥ 此值的場次")
+    ap.add_argument("--min-rating", type=int, default=None, help="回測只看賽前分數 ≥ 此值的場次（預設不篩選）")
     ap.add_argument("--region", default=None, help=f"伺服器：{'/'.join(A.REGIONS)}（預設讀 config.json，沒有就 TW）")
     a = ap.parse_args()
     A.set_region(a.region or A.config_region())

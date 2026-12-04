@@ -136,18 +136,21 @@ def is_waiting(center_img):
 
 
 def _find_panel_header(search_img, my_nick=None, layout=None, origin=(0, 0)):
-    """在搜尋區塊中找語音面板標題「索拉雷競技場」，回傳標題左下角 (x, y) 像素位置；找不到 None。
-    找不到標題時（其他語言、標題沒讀到）改找自己的家門名稱：語音面板第一個就是自己，從名字位置推回標題位置。"""
+    """在搜尋區塊中找語音面板標題「索拉雷競技場」，回傳 (標題左下角 x, y 像素位置, 量到的縮放比例或 None)；找不到 None。
+    找不到標題時（其他語言、標題沒讀到）改找自己的家門名稱：語音面板第一個就是自己，從名字位置推回標題位置。
+    標題和自己的名字都讀到時，用兩者的上下距離量縮放比例（跟比分條無關的第二個量法）。"""
     lines = ocr_lines(search_img)
+    me = None
+    if my_nick:
+        me = next(((x1, (y1 + y2) / 2) for text, (x1, y1, _, y2) in lines if is_me(text, my_nick)), None)
     for text, (x1, _, _, y2) in lines:
         if any(k in text for k in _keys("voice_panel", PANEL_KEYS)):
-            return x1, y2
-    if my_nick and layout is not None:
+            s = (me[1] - y2) / L.VOICE_ME_DY if me and me[1] > y2 else None
+            return x1, y2, (s if s is not None and L.S_MIN <= s <= L.S_MAX else None)
+    if me and layout is not None:
         h, w = layout.h, layout.w
-        for text, (x1, y1, _, y2) in lines:
-            if is_me(text, my_nick):
-                hx, hy = layout.header_from_me((origin[0] + x1) / w, (origin[1] + (y1 + y2) / 2) / h)
-                return hx * w - origin[0], hy * h - origin[1]
+        hx, hy = layout.header_from_me((origin[0] + me[0]) / w, (origin[1] + me[1]) / h)
+        return hx * w - origin[0], hy * h - origin[1], None
     return None
 
 
@@ -162,17 +165,29 @@ def read_my_rating(grab, layout=_L0):
     return None
 
 
+PANEL_SCALE_DIFF = 0.15   # 語音面板量到的縮放比例跟目前的差超過這麼多（比例）→ 改用面板量到的
+
+
 def find_names_region(full_img, layout=None, my_nick=None):
-    """在右半畫面找語音面板標題，回傳名字區塊的比例座標；找不到回傳 None。
+    """在右半畫面找語音面板標題，回傳名字區塊的比例座標；找不到回傳 None。"""
+    found = find_names_region_scale(full_img, layout, my_nick)
+    return found[0] if found else None
+
+
+def find_names_region_scale(full_img, layout=None, my_nick=None):
+    """同 find_names_region，另外回傳名字區塊用的縮放比例：(區塊, 縮放比例)；找不到回傳 None。
     整張搜尋約 150ms，所以找到後由 MatchTracker 記住位置，之後只截名字區塊（約 30ms）。
-    名字區塊大小依介面縮放比例（layout.s）。"""
+    名字區塊大小依介面縮放比例（layout.s）；面板量到的比例跟它差很多時（比分條量錯）改用面板的。"""
     h, w = full_img.shape[:2]
-    layout = L.Layout(w, h, layout.s if layout else 1.0)
+    s = layout.s if layout else 1.0
     sx, sy = int(w * PANEL_SEARCH[0]), int(h * PANEL_SEARCH[1])
-    hdr = _find_panel_header(crop(full_img, PANEL_SEARCH), my_nick, layout, (sx, sy))
+    hdr = _find_panel_header(crop(full_img, PANEL_SEARCH), my_nick, L.Layout(w, h, s), (sx, sy))
     if hdr is None:
         return None
-    return layout.names_region((sx + hdr[0]) / w, (sy + hdr[1]) / h)
+    hx, hy, measured = hdr
+    if measured is not None and abs(measured - s) > PANEL_SCALE_DIFF * s:
+        s = measured
+    return L.Layout(w, h, s).names_region((sx + hx) / w, (sy + hy) / h), s
 
 
 def is_me(name, my_nick):
@@ -377,6 +392,35 @@ WAIT_CONFIRM = 2        # 讀不到等待文字時：有紅藍條、連續幾次
 PANEL_MAX_FRAMES = 8    # 隊伍欄最多讀幾次；面板標題找幾次找不到就回報
 NAMES_EMPTY_RESET = 3   # 名字區塊連續幾次讀不到字 → 面板可能被拖走，重新找標題
 MY_RATING_EVERY = 3     # 場外每幾次 tick 看一次索拉雷面板（讀自己分數，約 5ms）
+DEBUG_KEEP_DAYS = 7     # cache/debug 只留最近幾天的截圖與紀錄
+
+
+def prune_debug(debug_dir, days=DEBUG_KEEP_DAYS, now=None):
+    """刪掉 debug_dir 裡超過 days 天的截圖（檔名開頭 YYYYMMDD_），ocr.txt／events.txt 只留這段期間的行。"""
+    import os
+    import time
+    if not os.path.isdir(debug_dir):
+        return
+    cut = time.strftime("%Y%m%d", time.localtime((now or time.time()) - days * 86400))
+    cut_dash = f"{cut[:4]}-{cut[4:6]}-{cut[6:]}"
+    for name in os.listdir(debug_dir):
+        if name.endswith(".png") and name[:8].isdigit() and name[:8] < cut:
+            try:
+                os.remove(os.path.join(debug_dir, name))
+            except OSError:
+                pass
+    for log, key in (("ocr.txt", lambda ln: ln[:8]), ("events.txt", lambda ln: ln[:10])):
+        path = os.path.join(debug_dir, log)
+        limit = cut if log == "ocr.txt" else cut_dash
+        try:
+            with open(path, encoding="utf-8") as f:
+                lines = f.readlines()
+            keep = [ln for ln in lines if key(ln) >= limit]
+            if len(keep) < len(lines):
+                with open(path, "w", encoding="utf-8") as f:
+                    f.writelines(keep)
+        except OSError:
+            pass
 
 
 class MatchTracker:
@@ -415,6 +459,7 @@ class MatchTracker:
         self.last_sides = None   # 本場讀到的隊伍欄 (我方列, 敵方列)：賽後學習職業圖示用
         self.layout = L.Layout()  # 畫面版面（set_screen 設畫面大小；縮放比例從比分條量）
         self._scales = []         # 最近幾次量到的縮放比例（取中位數，避免單張誤差）
+        self.scale_events = []    # 縮放比例變動（給 app 寫進 events.txt）
 
     def set_screen(self, w, h):
         """遊戲畫面大小（實體像素）；換解析度時呼叫，縮放比例沿用到下次量到比分條。"""
@@ -428,7 +473,22 @@ class MatchTracker:
         self._scales = (self._scales + [s])[-5:]
         med = sorted(self._scales)[len(self._scales) // 2]
         if abs(med - self.layout.s) > 0.02:
-            self.layout = L.Layout(self.layout.w, self.layout.h, med)
+            self._set_scale(med, "比分條")
+
+    def _set_scale(self, s, source):
+        """換縮放比例：記一筆事件；等待中已找到的名字區塊作廢（下次重新找標題，用新的比例）。"""
+        self.layout = L.Layout(self.layout.w, self.layout.h, s)
+        self.scale_events.append(f"介面縮放 {s:.2f}（{source}）")
+        if self.state == WAITING:
+            self.names_region = None
+
+    def _use_region(self, found):
+        """find_names_region_scale 的結果：面板量到的比例跟目前的不同 → 改用面板的（比分條這幾次的量測作廢）。"""
+        region, s = found
+        if abs(s - self.layout.s) > 0.02:
+            self._scales = [s]
+            self._set_scale(s, "語音面板")
+        return region
 
     def _bars(self, grab):
         """比分條在不在；在的話順便更新介面縮放比例。"""
@@ -555,11 +615,11 @@ class MatchTracker:
                 # 右上角還是場外的伺服器就不算；還要看得到語音面板（標題或自己的名字）才算等待入場
                 if self._still_outside(grab):
                     return ev
-                region = find_names_region(grab(None), self.layout, self.my_nick)
-                if region is None:
+                found = find_names_region_scale(grab(None), self.layout, self.my_nick)
+                if found is None:
                     return ev
                 self._enter_waiting()
-                self.names_region = region
+                self.names_region = self._use_region(found)
                 ev.append(("waiting",))
                 self._tick_panel(grab, ev)
                 return ev
@@ -615,7 +675,8 @@ class MatchTracker:
         if self.names_region is None:
             self.header_tries += 1
             full = grab(None)
-            self.names_region = find_names_region(full, self.layout, self.my_nick)
+            found = find_names_region_scale(full, self.layout, self.my_nick)
+            self.names_region = self._use_region(found) if found else None
             if self.names_region is None:
                 if self.header_tries == PANEL_MAX_FRAMES:
                     self._debug("panel_missing_full", full, "找不到語音面板標題")

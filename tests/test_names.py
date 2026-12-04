@@ -34,7 +34,19 @@ def test_learn_from_match_only_within_that_match():
 
 def test_expand_puts_known_first(monkeypatch):
     monkeypatch.setattr(names, "known_names", lambda nick=None, refresh=False: KNOWN)
-    assert names.expand([["月星可"], ["白霧", "白露"]]) == [["泠月星河", "月星可"], ["白霧", "白露"]]
+    assert names.expand([["小Q貓"], ["白霧", "白露"]]) == [["小藍Q貓", "小Q貓"], ["白霧", "白露"]]
+    # 有換字：可能是 ID 很像的另一個人 → 先查讀到的，查不到才查遇過的人
+    assert names.expand([["月星可"]]) == [["月星可", "泠月星河"]]
+
+
+def test_similar_id_not_replaced(monkeypatch):
+    """遇過「青蛙學院老師敲學生」、這次讀到「青蛙學院老師拍學生」（另一個人）：先查讀到的寫法。"""
+    known = {"青蛙學院老師敲學生"}
+    monkeypatch.setattr(names, "known_names", lambda nick=None, refresh=False: known)
+    assert names.match_level("青蛙學院老師拍學生", known) == ("青蛙學院老師敲學生", True)
+    assert names.expand([["青蛙學院老師拍學生"]]) == [["青蛙學院老師拍學生", "青蛙學院老師敲學生"]]
+    assert names.match_level("學院老師敲學生", known) == ("青蛙學院老師敲學生", False)   # 只漏讀開頭
+    assert names.match_level("一蛙學院老師敲學生", known)[1] is True
 
 
 def test_clean_name_bar_to_l():

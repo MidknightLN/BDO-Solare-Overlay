@@ -122,3 +122,15 @@ def test_zero_grab_personal_no_reminder_when_not_worse():
 def test_zero_grab_personal_reminds_when_worse():
     v, log = decide(PROFILE, 1550, [mate("A", 31, 1), mate("B", 21, 2)], [1520, 1480])
     assert v == "退出" and "0 抓（提醒" in log[0]
+
+
+def test_total_headline_follows_what_actually_scored(monkeypatch):
+    # 相性計分打開，但扣分全部來自近期勝率（職業沒有相性資料）→ 標題是「近期勝率偏低」不是「相性不佳」
+    import solare.advisor as advisor
+    from solare.session import headlines
+    monkeypatch.setitem(advisor.RULES, "class_score", True)
+    monkeypatch.setitem(advisor.HINTS, "recent_wr", True)
+    v, log = decide(PROFILE, 1550, [mate("A", 0, 1, wr=0.25), mate("B", 1, 1, wr=0.30)], [1550, 1550])
+    assert v == "退出"
+    h = " ".join(headlines(v, log))
+    assert "近期勝率偏低" in h and "相性不佳" not in h

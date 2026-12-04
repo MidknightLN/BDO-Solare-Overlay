@@ -121,6 +121,7 @@ class Worker(QObject):
         from solare import capture, detector
         # 除錯：每次讀名字的截圖與 OCR 結果存到 cache/debug（診斷讀錯用，每場只有幾張小圖）
         self.cap = capture
+        detector.prune_debug(os.path.join(A.CACHE_DIR, "debug"))
         self.tracker = detector.MatchTracker(self.my_nick, debug_dir=os.path.join(A.CACHE_DIR, "debug"))
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.tick)
@@ -309,6 +310,9 @@ class Worker(QObject):
             self.status.emit(T("detect_error", e=e))
             self.hwnd = None
             return
+        for text in self.tracker.scale_events:     # 縮放比例變動：診斷區域截歪用
+            self._log_event(text)
+        self.tracker.scale_events.clear()
         self._adjust_tick()
         for ev in events:
             kind = ev[0]
@@ -403,7 +407,7 @@ class Worker(QObject):
         old, _, y = self.sides_state[1][idx]
         A.set_deadline(20)
         try:
-            card, rating = S.lookup(nick, self.known, self.status.emit)
+            card, rating = S.lookup(nick, self.known, self.status.emit, exact=True)
         except A.AdvisorError as e:
             self.status.emit(T("query_nick_failed", nick=nick, e=e))
             return
@@ -462,7 +466,7 @@ class Worker(QObject):
         self._log_event(f"手動查詢 第{idx + 1}位：{old} → {nick}")
         A.set_deadline(20)
         try:
-            t, r = S.lookup(nick, self.known, self.status.emit)   # 查過就沿用，不重複查
+            t, r = S.lookup(nick, self.known, self.status.emit, exact=True)   # 查過同名的就沿用，不重複查
             if t.get("verified"):
                 names.remember_alias(old, t["nick"])            # 永久記住：下次 OCR 讀成 old 就直接查改正的名字
             if 0 <= idx < 2:
@@ -838,7 +842,7 @@ class Overlay(QWidget):
     def _push_obs(self):
         """懸浮面板畫成圖交給 OBS 網頁，位置換算成相對遊戲畫面的比例。"""
         rect = game_rect()
-        if OBS is None or rect is None:
+        if OBS is None or rect is None or not rect[2] or not rect[3]:     # 遊戲縮到最小時大小是 0
             return
         self._obs_rect = rect
         gx, gy, gw, gh = rect
@@ -1051,8 +1055,9 @@ class Overlay(QWidget):
 
         if not self.deciding:     # 賽後才重算（相性更新、讀到新分數）：只更新畫面，不登記判斷
             return
-        self.entry = {"mates": [{k: m.get(k) for k in ("nick", "class", "branch", "recent_wr",
-                                                       "recent_n", "verified", "class_manual")}
+        self.entry = {"mates": [{**{k: m.get(k) for k in ("nick", "class", "branch", "recent_wr",
+                                                          "recent_n", "verified", "class_manual")},
+                                 "class_recent": A.class_recent_count(m)}      # 練角門檻改了也能用自己的紀錄重算
                                 for m in self.mates],
                       "ratings": self.ratings,
                       "my_rating": self.cfg.get("my_rating", self.profile.get("rating")),
@@ -1507,13 +1512,23 @@ def already_running():
     return True
 
 
+APP_LOG_MAX = 1024 * 1024   # app.log 超過這個大小，啟動時只留最後一半
+
+
 def log_without_console():
     """用圖示（pythonw）開啟時沒有 cmd：訊息與錯誤寫到 cache/debug/app.log，出問題時才查得到。"""
     if sys.stdout is not None and sys.stderr is not None:
         return
     try:
         os.makedirs(os.path.join(A.CACHE_DIR, "debug"), exist_ok=True)
-        f = open(os.path.join(A.CACHE_DIR, "debug", "app.log"), "a", encoding="utf-8", buffering=1)
+        path = os.path.join(A.CACHE_DIR, "debug", "app.log")
+        if os.path.exists(path) and os.path.getsize(path) > APP_LOG_MAX:     # 太大只留最後一段
+            with open(path, "rb") as old:
+                old.seek(-APP_LOG_MAX // 2, os.SEEK_END)
+                tail = old.read()
+            with open(path, "wb") as new:
+                new.write(tail[tail.find(b"\n") + 1:])
+        f = open(path, "a", encoding="utf-8", buffering=1)
         import time
         f.write(f"\n==== {time.strftime('%Y-%m-%d %H:%M:%S')} 啟動 ====\n")
         sys.stdout = sys.stderr = f

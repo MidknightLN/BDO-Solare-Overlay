@@ -99,21 +99,24 @@ def match_mates(rows, mates, min_ratio=MATE_MIN_RATIO):
     return out
 
 
-def find_known(spellings, known):
-    """known 裡對得上這組寫法的紀錄：先找查得到的（錯字版也算），再找完全相同寫法的查無此人。
-    順序很重要：手動改正後 known 同時有「錯字、查無此人」和「正確、查得到」兩筆，要優先用查得到的。"""
-    for k in known:
-        if k[0].get("verified") and any(s.lower() == k[0]["nick"].lower() or similar(s, k[0]["nick"])
-                                        for s in spellings):
-            return k
-    return next((k for k in known if k[0]["nick"] in spellings), None)
+def find_known(spellings, known, exact=False):
+    """known 裡對得上這組寫法的紀錄：先找查得到的（完全相同優先，再找錯字版），再找完全相同寫法的查無此人。
+    順序很重要：手動改正後 known 同時有「錯字、查無此人」和「正確、查得到」兩筆，要優先用查得到的。
+    exact：只認完全相同（不分大小寫）——使用者手動輸入的名字，不能被換成 ID 很像的另一個人。"""
+    low = [s.lower() for s in spellings]
+    verified = [k for k in known if k[0].get("verified")]
+    hit = next((k for k in verified if k[0]["nick"].lower() in low), None)
+    if hit is None and not exact:
+        hit = next((k for k in verified if any(similar(s, k[0]["nick"]) for s in spellings)), None)
+    return hit or next((k for k in known if k[0]["nick"] in spellings), None)
 
 
-def lookup(nick, known, progress=lambda msg: None, try_confusable=True):
+def lookup(nick, known, progress=lambda msg: None, try_confusable=True, exact=False):
     """查一位玩家 → (資料, 分數)。一次 /players 請求就拿到分數＋近 20 場。
     known = 本場已查過的 [(資料, 分數)]，對得上就沿用、不重打 API；新查的結果（含查不到的）會加進 known。
-    try_confusable：查不到時再試 1 種 l↔I 換字（只在沒有其他寫法可試時開，省額度）。"""
-    hit = find_known([nick], known)
+    try_confusable：查不到時再試 1 種 l↔I 換字（只在沒有其他寫法可試時開，省額度）。
+    exact：手動輸入的名字，只沿用完全相同的（見 find_known）。"""
+    hit = find_known([nick], known, exact)
     if hit:
         return hit
     progress(i18n.t("querying", names=nick))

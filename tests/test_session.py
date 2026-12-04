@@ -202,3 +202,19 @@ def test_match_mates_pairs_misread_side_names():
             ("完全不同", 0.56, ["完全不同"])]
     assert S.match_mates(rows, mates) == {1: 0, 0: 1}
     assert S.match_mates([("完全不同", 0.5, [])], mates) == {}
+
+
+def test_manual_lookup_does_not_reuse_similar_id(monkeypatch):
+    """這場已查過「甲乙丙丁戊」，使用者手動輸入 ID 很像的「甲乙丙丁己」：要真的去查，不能沿用前一個人。"""
+    from solare import advisor as A
+    from solare import names
+    from solare import session as S
+    monkeypatch.setattr(names, "remember_seen", lambda n: None)
+    known = [({"nick": "甲乙丙丁戊", "verified": True}, 1500)]
+    fetched = []
+    monkeypatch.setattr(A, "fetch_player", lambda nick, n: fetched.append(nick) or {
+        "user_nickname": nick, "matches": [], "class_type": 1, "skill_branch_type": 1, "rank_rating": 1400})
+    card, r = S.lookup("甲乙丙丁己", known, exact=True)
+    assert fetched == ["甲乙丙丁己"] and card["nick"] == "甲乙丙丁己"
+    assert S.lookup("甲乙丙丁戊", known, exact=True)[0]["nick"] == "甲乙丙丁戊" and len(fetched) == 1   # 同名：沿用
+    assert S.find_known(["甲乙丙丁庚"], known)[0]["nick"] in ("甲乙丙丁戊", "甲乙丙丁己")       # OCR 寫法：錯字版仍可沿用

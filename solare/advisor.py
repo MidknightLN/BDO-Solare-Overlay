@@ -7,8 +7,8 @@ Solare Advisor — 索拉雷進場判斷工具
   # 1) 建立個人檔案（抓最近 200 場，算出個人化的隊友職業相性、0 抓影響）
   python -m solare.advisor profile 你的家門名稱 --ref 參考玩家A --ref 參考玩家B
 
-  # 只用 1350 分以上的場次、抓整季（目前分數抓不到時用 --current-rating 指定）
-  python -m solare.advisor profile 你的家門名稱 --games 600 --min-rating 1350 --current-rating 1526
+  # 抓整季（目前分數抓不到時用 --current-rating 指定；--min-rating 可只用某分數以上的場次）
+  python -m solare.advisor profile 你的家門名稱 --games 600 --current-rating 1526
 
   # 2) 進場後判斷要不要打（隊友職業會用他最近一場自動判斷，也可以手動指定）
   python -m solare.advisor check 你的家門名稱 隊友A 隊友B
@@ -162,6 +162,7 @@ RULES = {
     "alt_max": 2,               # 練角：這場的職業在他近期場次中出現 ≤ 此次數
     "alt_min_recent": 10,       # 近期場次少於此數不判斷練角（資料不足）
 }
+ALT_MAX_RANGE = range(0, 6)     # 練角門檻可選 0～5 場（大數據每個門檻都有算）
 
 # 其他語言的遊戲畫面關鍵字（config.json 的 "keywords"，加在內建繁中關鍵字之後）
 KEYWORDS = {"waiting": [], "voice_panel": [], "solare_panel": [], "arena_server": []}
@@ -179,7 +180,7 @@ HINTS = {
 }
 
 
-RULE_KEYS = ("rating_gap_hard", "opp_gap", "zero_grab_remind", "recent_low", "class_score")
+RULE_KEYS = ("rating_gap_hard", "opp_gap", "zero_grab_remind", "recent_low", "class_score", "alt_max")
 DEFAULTS = {"rules": {k: RULES[k] for k in RULE_KEYS}, "hints": dict(HINTS)}   # 主視窗「恢復預設值」用
 
 
@@ -341,6 +342,8 @@ def api_get(path, params=None, key=None):
             raise err
         except urllib.error.URLError as e:
             raise AdvisorError(i18n.t("err_conn", e=e.reason))
+        except (OSError, ValueError) as e:     # 讀回應時連線被切斷、逾時、回應不完整
+            raise AdvisorError(i18n.t("err_conn", e=e))
     raise AdvisorError(i18n.t("err_retries"))
 
 
@@ -455,14 +458,28 @@ def matrix_rule(key):
     return class_matrix().get("rules", {}).get(key)
 
 
-def alt_games(card):
-    """練角：這場的職業在他近期場次中出現幾次；≤ RULES["alt_max"] 才回傳次數，否則 None。
-    分數是家門共用的，練新職業時仍用主職業的分數配對。近期場次太少（資料不足）不判斷。"""
+def alt_big(max_n=None):
+    """大數據的練角效果（門檻＝近 20 場這個職業 ≤ max_n 場，預設用目前設定）：{"n", "wr", "diff"}；沒有回傳 None。"""
+    max_n = RULES["alt_max"] if max_n is None else max_n
+    by_max = matrix_rule("alt_class_by_max")
+    if by_max:
+        return by_max.get(str(max_n))
+    return matrix_rule("alt_class") if max_n == 2 else None
+
+
+def class_recent_count(card):
+    """這場的職業在他近期場次中出現幾次；職業未知或近期場次太少（資料不足）回傳 None。"""
     rows = card.get("recent") or []
     if card.get("class") is None or len(rows) < RULES["alt_min_recent"]:
         return None
-    n = sum(1 for r in rows if r[0] == card["class"])
-    return n if n <= RULES["alt_max"] else None
+    return sum(1 for r in rows if r[0] == card["class"])
+
+
+def alt_games(card):
+    """練角：這場的職業在他近期場次中出現幾次；≤ RULES["alt_max"] 才回傳次數，否則 None。
+    分數是家門共用的，練新職業時仍用主職業的分數配對。"""
+    n = class_recent_count(card)
+    return n if n is not None and n <= RULES["alt_max"] else None
 
 
 def shrink(own, n_own, prior, k):
@@ -619,6 +636,7 @@ def decide(profile, my_rating, mates, mate_ratings):
         else:
             log.append(Line("zero_quiet", z=f"{z:+.0%}"))
 
+    class_pts = recent_pts = 0          # 職業相性、近期勝率各扣了幾分（決定總分的標題）
     for t in mates:
         if t["class"] is not None:
             adj = profile["class_adj"].get(f"{t['class']}:{t['branch']}")
@@ -630,14 +648,17 @@ def decide(profile, my_rating, mates, mate_ratings):
                     log.append(Line("class_ref", nick=t["nick"], cls=cls, v=f"{v:+.0%}"))
                 elif pts:
                     score += pts
+                    class_pts += pts
                     log.append(Line("class_pts", nick=t["nick"], cls=cls, v=f"{v:+.0%}", pts=f"{pts:+d}"))
         if (HINTS["recent_wr"] and t["recent_wr"] is not None and t["recent_n"] >= R["recent_min_games"]
                 and t["recent_wr"] < R["recent_low"]):
             score -= 1
+            recent_pts -= 1
             log.append(Line("recent_low", nick=t["nick"], n=t["recent_n"], wr=f"{t['recent_wr']:.0%}"))
 
     if score <= R["leave_at"]:
-        key, tag = ("total_class", "class") if R["class_score"] else ("total_recent", "recent_wr")
+        # 標題依實際扣最多分的是哪一項（相性計分打開時，扣分也可能全部來自近期勝率）
+        key, tag = ("total_class", "class") if class_pts < 0 and class_pts <= recent_pts else ("total_recent", "recent_wr")
         log.append(Line(key, tag, s=score, t=R["leave_at"]))
     else:
         log.append(Line("total", s=score))

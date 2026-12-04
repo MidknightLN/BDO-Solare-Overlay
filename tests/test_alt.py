@@ -69,3 +69,34 @@ def test_alt_class_effect_backtest():
     r = BT.alt_class_effect({"甲": ms})
     assert r["n"] == 2 and r["wr"] == 0.0 and r["diff"] < -0.9
     assert BT.alt_class_effect({"甲": ms[:20]}) is None
+
+
+def test_alt_threshold_follows_setting(monkeypatch):
+    """門檻可調：改成 4 場後，近 20 場玩 3 場也算練角。"""
+    monkeypatch.setitem(A.RULES, "alt_max", 4)
+    assert A.alt_games(mate("A", 4, recent(0, 4, 3))) == 3
+    assert A.class_recent_count(mate("A", 4, recent(0, 4, 7))) == 7      # 記錄用：原始次數，不看門檻
+    assert A.class_recent_count(mate("A", 4, recent(0, 4, 0, total=9))) is None
+
+
+def test_alt_big_by_threshold(monkeypatch):
+    """大數據依目前門檻取值；舊格式只有門檻 2 的結果。"""
+    rules = {"alt_class": {"n": 10, "wr": 0.4, "diff": -0.07},
+             "alt_class_by_max": {"2": {"n": 10, "wr": 0.4, "diff": -0.07}, "4": {"n": 20, "wr": 0.45, "diff": -0.05}}}
+    monkeypatch.setattr(A, "_MATRIX", {A.REGION: {"rules": rules}})
+    monkeypatch.setitem(A.RULES, "alt_max", 4)
+    assert A.alt_big()["n"] == 20 and A.alt_big(3) is None
+    monkeypatch.setattr(A, "_MATRIX", {A.REGION: {"rules": {"alt_class": rules["alt_class"]}}})
+    assert A.alt_big(2)["n"] == 10 and A.alt_big(4) is None
+
+
+def test_alt_rules_every_threshold():
+    """大數據：每個可選門檻都算；門檻越寬觸發場數越多。"""
+    def m(no, cls, win):
+        return {"record_no": no, "is_winner": win, "vary_rank_rating": 10,
+                "allies": [{"user_nickname": "某人", "class_type": cls}]}
+    ms = [m(i, 0, i % 2 == 0) for i in range(25)] + [m(25 + i, 4, False) for i in range(6)]
+    r = BT.alt_rules({"某人": ms})
+    assert set(r["alt_class_by_max"]) == {str(k) for k in A.ALT_MAX_RANGE}
+    ns = [r["alt_class_by_max"][str(k)]["n"] for k in A.ALT_MAX_RANGE]
+    assert ns == sorted(ns) and r["alt_class"] == r["alt_class_by_max"]["2"]

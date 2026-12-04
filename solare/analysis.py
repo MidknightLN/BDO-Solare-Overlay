@@ -248,3 +248,93 @@ def rule_effects(ms, nick, k=None, gap_min=SESSION_GAP_MIN):
         out.append({"key": key, "when": when, "n": n, "w": w, "wr": wr, "base": base,
                     "diff": diff, "adj": adj, "verdict": verdict})
     return out
+
+
+# ---------------------------------------------------------------- 練角（個人）
+# 對手／隊友當時的近期場次不在自己的場次紀錄裡，要靠 overlay 進場時記下的
+# 每位隊友「這個職業近期出現幾次」（decisions.jsonl 的 class_recent），再對回那場的勝負。
+DECISION_WINDOW = (-5, 25)   # 判斷紀錄時間前後幾分鐘內開打的場次才算同一場
+
+
+def read_decisions(path=None):
+    """有開打的判斷紀錄（不含查詢統計等其他紀錄）。"""
+    import json
+    import os
+    from solare.session import LOG_PATH
+    path = path or LOG_PATH
+    if not os.path.exists(path):
+        return []
+    with open(path, encoding="utf-8") as f:
+        rows = [json.loads(line) for line in f if line.strip()]
+    return [r for r in rows if not r.get("type") and r.get("outcome") == "打"]
+
+
+def decision_match(entry, ms):
+    """判斷紀錄對到的場次：時間在範圍內、隊友名字對得上（容許 OCR 錯一個字）；對不到回傳 None。"""
+    from datetime import timedelta
+    from solare.session import similar
+    t = datetime.strptime(entry["time"], "%Y-%m-%d %H:%M:%S")
+    lo, hi = t + timedelta(minutes=DECISION_WINDOW[0]), t + timedelta(minutes=DECISION_WINDOW[1])
+    mates = [m["nick"] for m in entry.get("mates", []) if m.get("nick") not in (None, "?")]
+    for m in ms:
+        if not lo <= local_time(m) <= hi:
+            continue
+        names = [p["user_nickname"] for p in m.get("allies", [])]
+        if mates and not all(any(similar(x, n) for n in names) for x in mates):
+            continue
+        return m
+    return None
+
+
+def alt_counts_path(nick):
+    """tools.backfill_alt 回補的結果：{場次編號: [隊友1 次數, 隊友2 次數]}。"""
+    import os
+    from solare.bulk import _safe
+    return os.path.join(A.CACHE_DIR, f"alt_counts_{A.REGION}_{_safe(nick)}.json")
+
+
+def load_alt_counts(nick):
+    import json
+    try:
+        with open(alt_counts_path(nick), encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def alt_effect(ms, nick, entries, max_n=None, k=None, counts=None):
+    """練角規則對這位玩家的效果（格式同 rule_effects 的一列）：
+    有隊友「這個職業近期 ≤ max_n 場」的場次勝率 vs 平時。
+    每場隊友的次數：先用回補結果 counts（{場次編號: [次數...]}），沒有的再用判斷紀錄的 class_recent 對回場次。"""
+    max_n = A.RULES["alt_max"] if max_n is None else max_n
+    k = A.RULES["shrink_k"] if k is None else k
+    if not ms:
+        return None
+    base = sum(1 for m in ms if m["is_winner"]) / len(ms)
+    known = {}
+    for no, cs in (counts or {}).items():
+        if any(c is not None for c in cs):
+            known[int(no)] = cs
+    for e in entries:
+        cs = [m.get("class_recent") for m in e.get("mates", [])]
+        if all(c is None for c in cs):
+            continue
+        m = decision_match(e, ms)
+        if m and m["record_no"] not in known and me_row(m, nick):
+            known[m["record_no"]] = cs
+    n = w = 0
+    hit = 0
+    for m in ms:
+        cs = known.get(m["record_no"])
+        if cs is None:
+            continue
+        hit += 1
+        if any(c is not None and c <= max_n for c in cs):
+            n += 1
+            w += 1 if m["is_winner"] else 0
+    wr = w / n if n else None
+    diff = (wr - base) if n else 0.0
+    adj = diff * n / (n + k) if n else 0.0
+    verdict = "few" if n < MIN_GAMES else "effective" if adj <= A.RULES["zero_grab_remind"] else "none"
+    return {"key": "alt_class", "when": "pre", "n": n, "w": w, "wr": wr, "base": base,
+            "diff": diff, "adj": adj, "verdict": verdict, "known": hit}

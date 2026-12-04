@@ -162,3 +162,13 @@ def test_lookalike_needs_both_templates_and_margin(db, monkeypatch):
     assert icons.classify(fake_icon(0), "side") == 0             # 0、2 都有樣板且差很多 → 採用
     monkeypatch.setattr(icons, "LOOKALIKE_MARGIN", 1.5)
     assert icons.classify(fake_icon(0), "side") is None          # 領先不夠 → 不採用
+
+
+def test_build_tool_merges_existing_samples():
+    from tools.build_icon_fingerprints import merge_samples
+    old = {"2": [[1.0, 2.0]], "7": [[3.0, 4.0]]}
+    new = {"7": [[3.0, 4.0], [5.0, 6.0]], "9": [[7.0, 8.0]]}
+    m = merge_samples(old, new)
+    assert m["2"] == [[1.0, 2.0]]                       # 截圖裡沒有的職業（API 學到的）保留
+    assert m["7"] == [[3.0, 4.0], [5.0, 6.0]]           # 重複的只留一筆
+    assert m["9"] == [[7.0, 8.0]]

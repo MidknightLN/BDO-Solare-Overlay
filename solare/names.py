@@ -85,45 +85,64 @@ def known_names(my_nick=None, refresh=False):
 
 
 def match(spelling, known):
-    """OCR 讀到的寫法 → 最可能的遇過的名字；沒有夠像的回傳 None。
+    """OCR 讀到的寫法 → 最可能的遇過的名字；沒有夠像的回傳 None。"""
+    return match_level(spelling, known)[0]
+
+
+def match_level(spelling, known):
+    """OCR 讀到的寫法 → (最可能的遇過的名字, 是否有換字)；沒有夠像的回傳 (None, False)。
     規則（由嚴到寬，同一級有兩個以上候選就不猜）：
       1. 讀錯過（記下來的對照）
       2. 完全一樣（不分大小寫）
       3. 錯一個字、多或少一個字（3 字以上）
-      4. 少了前面一兩個字（OCR 漏讀開頭，3 字以上；剩下的部分可再錯一個字）"""
+      4. 少了前面一兩個字（OCR 漏讀開頭，3 字以上；剩下的部分可再錯一個字）
+    「有換字」＝讀到的字跟那個名字不一樣（3 的錯字、4 的再錯一個字）：可能根本是另一個 ID 很像的人。"""
     from solare.session import similar
     if not spelling:
-        return None
+        return None, False
     alias = load()["aliases"].get(spelling)
     if alias:
-        return alias
+        return alias, False
     low = spelling.lower()
     for k in known:
         if k.lower() == low:
-            return k
+            return k, False
     if len(spelling) < 3:
-        return None
+        return None, False
     level3 = [k for k in known if similar(spelling, k)]
     if len(level3) == 1:
-        return level3[0]
+        return level3[0], _substituted(low, level3[0].lower())
     if level3:
-        return None
+        return None, False
+    suffix = [k for k in known if 1 <= len(k) - len(spelling) <= 2 and k.lower().endswith(low)]
+    if suffix:
+        return (suffix[0], False) if len(suffix) == 1 else (None, False)
     level4 = [k for k in known if 1 <= len(k) - len(spelling) <= 2
-              and (k.lower().endswith(low) or similar(spelling, k[len(k) - len(spelling):]))]
-    return level4[0] if len(level4) == 1 else None
+              and similar(spelling, k[len(k) - len(spelling):])]
+    return (level4[0], True) if len(level4) == 1 else (None, False)
+
+
+def _substituted(a, b):
+    """兩個寫法是不是有「換字」：短的那個不是長的那個的子序列（只多讀、漏讀字不算換字）。"""
+    short, long_ = (a, b) if len(a) <= len(b) else (b, a)
+    it = iter(long_)
+    return not all(ch in it for ch in short)
 
 
 def expand(groups, my_nick=None):
-    """groups = [[寫法…], …]（每組一人）→ 每組最前面加上「最可能是哪個遇過的人」（找得到時）。
-    查詢時會先查這個名字，查不到再查 OCR 的寫法（每人最多 2 次，不會多花額度）。"""
+    """groups = [[寫法…], …]（每組一人）→ 加上「最可能是哪個遇過的人」（找得到時）。
+    查詢時依順序查，查不到才查下一個（每人最多 2 次，不會多花額度）：
+      - 讀錯過、完全一樣、只漏讀開頭 → 遇過的人排最前面
+      - 有換字（可能是 ID 很像的另一個人，例：甲乙丙丁 / 甲乙丙戊）→ 先查讀到的寫法，查不到才查遇過的人"""
     known = known_names(my_nick)
     out = []
     for g in groups:
-        hit = next((m for m in (match(s, known) for s in g) if m), None)
-        if hit and hit not in g:
-            g = [hit] + list(g)
+        hit, changed = next(((m, c) for m, c in (match_level(s, known) for s in g) if m), (None, False))
+        rest = [s for s in g if s != hit]
+        if hit and changed and rest:
+            g = [rest[0], hit] + rest[1:]
         elif hit:
-            g = [hit] + [s for s in g if s != hit]
+            g = [hit] + rest
         out.append(g)
     return out
 

@@ -11,7 +11,7 @@ class Script:
         self.frames, self.i = frames, 0
         monkeypatch.setattr(d, "find_bars", lambda img: (112, 156) if self.cur.get("bars", True) else None)
         monkeypatch.setattr(d, "is_waiting", lambda img: self.cur.get("wait", False))
-        monkeypatch.setattr(d, "find_names_region", lambda img, *a: (0.7, 0.1, 0.8, 0.2)
+        monkeypatch.setattr(d, "find_names_region_scale", lambda img, lay=None, *a: ((0.7, 0.1, 0.8, 0.2), lay.s)
                             if self.cur.get("panel", True) else None)
         monkeypatch.setattr(d, "read_names_pos", lambda img, me: [(n, 0.5, 0.1) for n in self.cur.get("names", [])])
         monkeypatch.setattr(d, "read_side", lambda img, region: self.cur.get(
@@ -288,3 +288,56 @@ def test_other_outside_server_is_not_waiting_even_unseen(monkeypatch):
     t = d.MatchTracker("me")
     s = Script(monkeypatch, [{"wait": False, "server": "梅迪亞一1"}] * 5)
     assert "waiting" not in kinds(s.run(t)) and t.state == d.IDLE
+
+
+def test_prune_debug_keeps_recent_days(tmp_path):
+    """cache/debug 只留最近 7 天：舊截圖刪掉，ocr.txt／events.txt 舊的行刪掉。"""
+    import time
+    from solare import detector as D
+    now = time.mktime((2026, 12, 10, 12, 0, 0, 0, 0, -1))
+    for n in ("20261201_100000_left.png", "20261203_100000_left.png", "20261209_100000_vstrip.png"):
+        (tmp_path / n).write_bytes(b"x")
+    (tmp_path / "ocr.txt").write_text("20261201_100000_left\t[]\n20261209_100000_vstrip\t{}\n", encoding="utf-8")
+    (tmp_path / "events.txt").write_text("2026-12-02 10:00:00\tidle\ta\n2026-12-03 00:00:01\tidle\tb\n", encoding="utf-8")
+    D.prune_debug(str(tmp_path), now=now)
+    assert sorted(p.name for p in tmp_path.glob("*.png")) == ["20261203_100000_left.png", "20261209_100000_vstrip.png"]
+    assert (tmp_path / "ocr.txt").read_text(encoding="utf-8") == "20261209_100000_vstrip\t{}\n"
+    assert (tmp_path / "events.txt").read_text(encoding="utf-8") == "2026-12-03 00:00:01\tidle\tb\n"
+    D.prune_debug(str(tmp_path / "none"))                       # 資料夾不存在也不出錯
+
+
+def test_panel_scale_from_header_and_me():
+    """語音面板：標題和自己名字的上下距離 → 縮放比例；跟比分條差很多時用面板的。"""
+    from solare import layout as L
+    lines = [("索拉雷競技場", (100, 50, 280, 66)), ("TestUser", (151, 105, 230, 121))]   # 名字中心比標題底低 47px → s=1
+    orig = d.ocr_lines
+    d.ocr_lines = lambda img: lines
+    try:
+        img = __import__("numpy").zeros((1369, 2560, 3), "uint8")
+        region, s = d.find_names_region_scale(img, L.Layout(2560, 1369, 1.83), "TestUser")
+        assert s == 1.0
+        assert region == d.find_names_region_scale(img, L.Layout(2560, 1369, 1.0), "TestUser")[0]
+        _, s = d.find_names_region_scale(img, L.Layout(2560, 1369, 1.05), "TestUser")
+        assert s == 1.05                                             # 差不多：沿用比分條量的
+    finally:
+        d.ocr_lines = orig
+
+
+def test_wrong_bar_scale_corrected_by_panel(monkeypatch):
+    """場外紅藍色東西把縮放量成 1.83；進場時語音面板量到 1.0 → 改用 1.0，記一筆事件。"""
+    t = d.MatchTracker("TestUser")
+    t.set_screen(2560, 1369)
+    t.layout = d.L.Layout(2560, 1369, 1.83)
+    t._enter_waiting()
+    region = t._use_region(((0.7, 0.1, 0.8, 0.2), 1.0))
+    assert region == (0.7, 0.1, 0.8, 0.2) and t.layout.s == 1.0 and t._scales == [1.0]
+    assert t.scale_events == ["介面縮放 1.00（語音面板）"]
+
+
+def test_scale_change_while_waiting_refinds_names(monkeypatch):
+    t = d.MatchTracker("TestUser")
+    t._enter_waiting()
+    t.names_region = (0.7, 0.1, 0.8, 0.2)
+    for _ in range(3):
+        t._update_scale(112 * 0.8)
+    assert abs(t.layout.s - 0.8) < 0.01 and t.names_region is None

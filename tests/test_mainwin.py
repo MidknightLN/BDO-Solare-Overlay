@@ -80,14 +80,16 @@ def test_save_hints_applies_immediately(app, restore_rules):
     w, ctl, saved = make(cfg)
     w.sp_gap.setValue(200)
     w.sp_zero.setValue(10)
+    w.sp_alt.setValue(4)
     w.hint_boxes["recent_wr"].setChecked(False)
     w.save_hints()
     assert saved[-1] == ["hints", "rules"]
     assert cfg["rules"]["rating_gap_hard"] == 200 and A.RULES["rating_gap_hard"] == 200
     assert A.RULES["zero_grab_remind"] == pytest.approx(-0.10)
     assert A.HINTS["recent_wr"] is False
+    assert cfg["rules"]["alt_max"] == 4 and A.RULES["alt_max"] == 4
     w._fill_hints(A.DEFAULTS["hints"], A.DEFAULTS["rules"])    # 恢復預設值（按儲存前只改畫面）
-    assert w.sp_gap.value() == 150 and not w.hint_boxes["recent_wr"].isChecked()
+    assert w.sp_gap.value() == 150 and w.sp_alt.value() == 2 and not w.hint_boxes["recent_wr"].isChecked()
     assert w.hint_boxes["zero_grab"].isChecked() and w.hint_boxes["rating_gap"].isChecked()
 
 
@@ -262,3 +264,19 @@ def test_overlay_info_not_covered_by_mark_button(app, monkeypatch):
         assert info.width() >= info.sizeHint().width()
         assert info.geometry().right() < btn.geometry().left()
     o.close()
+
+
+def test_hint_thresholds_follow_checkboxes(app):
+    """提示頁：門檻跟提示在同一列，沒勾的提示門檻不能改；對手分數門檻高、低共用。"""
+    w, ctl, _ = make({"region": "TW", "my_nick": "TestUser"})
+    w.hint_boxes["rating_gap"].setChecked(False)
+    assert not w.sp_gap.isEnabled()
+    w.hint_boxes["rating_gap"].setChecked(True)
+    assert w.sp_gap.isEnabled()
+    w.hint_boxes["opp_high"].setChecked(False)
+    w.hint_boxes["opp_low"].setChecked(True)
+    assert w.sp_opp.isEnabled()
+    w.hint_boxes["opp_low"].setChecked(False)
+    assert not w.sp_opp.isEnabled()
+    w._fill_hints(A.DEFAULTS["hints"], A.DEFAULTS["rules"])
+    assert w.sp_recent.isEnabled() is A.DEFAULTS["hints"]["recent_wr"]

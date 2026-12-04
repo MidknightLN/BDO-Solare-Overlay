@@ -54,7 +54,7 @@ def test_refetch_enemy_keeps_icon_class(monkeypatch):
     w._log_event = lambda text: None
     old = {"nick": "敵方乙丁", "class": 26, "branch": None, "class_src": "icon", "verified": False}
     w.sides_state = [[], [(old, None, 0.5)], (0, 0, 1920, 1080, 0.8), "left"]
-    monkeypatch.setattr(S, "lookup", lambda nick, known, progress=None: (
+    monkeypatch.setattr(S, "lookup", lambda nick, known, progress=None, **kw: (
         {"nick": nick, "class": 9, "branch": 2, "verified": True, "recent": [(26, 1, True), (9, 2, False)]}, 1800))
     got = []
     w.sides_ready.connect(lambda mine, enemy, geom, side: got.append(enemy))

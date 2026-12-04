@@ -23,7 +23,7 @@ from PySide6.QtCharts import QChart, QChartView, QLineSeries, QValueAxis
 from PySide6.QtCore import QDate, QObject, QTimer, Qt, Signal, Slot
 from PySide6.QtGui import QColor, QGuiApplication, QPainter
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QFrame, QScrollArea, QSizePolicy, QComboBox, QDateEdit, QDoubleSpinBox, QFileDialog,
-                               QFormLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QMessageBox,
+                               QFormLayout, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QMessageBox,
                                QProgressBar, QPushButton, QSpinBox, QStackedWidget, QTableWidget,
                                QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
 
@@ -470,22 +470,31 @@ class MainWindow(QWidget):
         w = QWidget()
         lay = QVBoxLayout(w)
         lay.addWidget(QLabel(T("mw_hints_head"), wordWrap=True))
-        self.hint_boxes = {}
-        for k in HINT_KEYS:
-            cb = QCheckBox(T(f"mw_hint_{k}"))
-            self.hint_boxes[k] = cb
-            lay.addWidget(cb)
-        form = QFormLayout()
         self.sp_gap = QSpinBox(minimum=0, maximum=2000, singleStep=10)
         self.sp_opp = QSpinBox(minimum=0, maximum=2000, singleStep=10)
         self.sp_zero = QDoubleSpinBox(minimum=0, maximum=50, decimals=0, suffix=" %")
         self.sp_recent = QDoubleSpinBox(minimum=0, maximum=100, decimals=0, suffix=" %")
+        self.sp_alt = QSpinBox(minimum=min(A.ALT_MAX_RANGE), maximum=max(A.ALT_MAX_RANGE))
         self.cb_class = QCheckBox(T("mw_rule_class_score"))
-        form.addRow(T("mw_rule_rating_gap_hard"), self.sp_gap)
-        form.addRow(T("mw_rule_opp_gap"), self.sp_opp)
-        form.addRow(T("mw_rule_zero_grab_remind"), self.sp_zero)
-        form.addRow(T("mw_rule_recent_low"), self.sp_recent)
-        lay.addLayout(form)
+        # 每種提示一列：勾選 | 門檻說明 | 門檻值（沒勾的提示門檻不能改）；對手分數兩項共用一個門檻、對手練角用隊友練角的門檻
+        spins = {"rating_gap": self.sp_gap, "zero_grab": self.sp_zero, "alt_class": self.sp_alt,
+                 "recent_wr": self.sp_recent, "opp_high": self.sp_opp}
+        grid = QGridLayout()
+        grid.setColumnStretch(1, 1)
+        self.hint_boxes = {}
+        for row, k in enumerate(HINT_KEYS):
+            cb = QCheckBox(T(f"mw_hint_{k}"))
+            self.hint_boxes[k] = cb
+            grid.addWidget(cb, row, 0)
+            if k in spins or k in ("opp_low", "opp_alt"):
+                grid.addWidget(QLabel(T(f"mw_th_{k}"), styleSheet="color: gray;"), row, 1, Qt.AlignRight)
+            if k in spins:
+                grid.addWidget(spins[k], row, 2)
+        lay.addLayout(grid)
+        self._spin_links = [(sp, [self.hint_boxes[k]] + ([self.hint_boxes["opp_low"]] if k == "opp_high" else []))
+                            for k, sp in spins.items()]
+        for cb in self.hint_boxes.values():
+            cb.toggled.connect(self._sync_spins)
         lay.addWidget(self.cb_class)
         btns = QHBoxLayout()
         save = QPushButton(T("mw_save"))
@@ -510,12 +519,19 @@ class MainWindow(QWidget):
         self.sp_zero.setValue(round(-rules["zero_grab_remind"] * 100))   # -0.05 → 「低 5 % 才提醒」
         self.sp_recent.setValue(round(rules["recent_low"] * 100))
         self.cb_class.setChecked(bool(rules["class_score"]))
+        self.sp_alt.setValue(int(rules["alt_max"]))
+        self._sync_spins()
+
+    def _sync_spins(self):
+        """門檻只在對應的提示有勾時能改。"""
+        for sp, boxes in self._spin_links:
+            sp.setEnabled(any(b.isChecked() for b in boxes))
 
     def hint_values(self):
         hints = {k: cb.isChecked() for k, cb in self.hint_boxes.items()}
         rules = {"rating_gap_hard": self.sp_gap.value(), "opp_gap": self.sp_opp.value(),
                  "zero_grab_remind": -self.sp_zero.value() / 100, "recent_low": self.sp_recent.value() / 100,
-                 "class_score": self.cb_class.isChecked()}
+                 "class_score": self.cb_class.isChecked(), "alt_max": self.sp_alt.value()}
         return hints, rules
 
     def save_hints(self):
@@ -683,7 +699,23 @@ class MainWindow(QWidget):
                 NumItem(v_text, order[r["verdict"]], v_color),
                 NumItem("—" if hint is None else T("an_hint_on") if hint else T("an_hint_off"), bool(hint)),
             ])
-        big = A.matrix_rule("alt_class")     # 練角：需要每位隊友當時的紀錄，個人回測做不到，用大數據的結果
+        # 練角：隊友當時的近期場次來自回補結果（tools.backfill_alt）與 overlay 的判斷紀錄，對回勝負；另列大數據同門檻的結果比對
+        mine = AN.alt_effect(ms, nick, AN.read_decisions(), counts=AN.load_alt_counts(nick))
+        if mine:
+            v_text, v_color = verdict[mine["verdict"]]
+            hint = A.HINTS.get("alt_class")
+            rows.append([
+                NumItem(T("an_r_alt_class", a=A.RULES["alt_max"]), order[mine["verdict"]]),
+                NumItem(T("an_when_pre"), False),
+                NumItem(str(mine["n"]), mine["n"]),
+                NumItem(f"{mine['wr']:.0%}" if mine["n"] else "-", mine["wr"] or 0),
+                NumItem(f"{mine['base']:.0%}", mine["base"]),
+                NumItem(f"{mine['diff']:+.0%}" if mine["n"] else "-", mine["diff"], signed_color(mine["diff"]) if mine["n"] else None),
+                NumItem(f"{mine['adj']:+.1%}" if mine["n"] else "-", mine["adj"], signed_color(mine["adj"]) if mine["n"] else None),
+                NumItem(v_text, order[mine["verdict"]], v_color),
+                NumItem(T("an_hint_on") if hint else T("an_hint_off"), bool(hint)),
+            ])
+        big = A.alt_big()
         if big:
             base = big["wr"] - big["diff"]
             hint = A.HINTS.get("alt_class")
