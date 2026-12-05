@@ -111,3 +111,21 @@ def test_class_matrix_has_stats_only(fake_api):
     diff, n = m["mates"]["30:1"]["31:1"]                   # 女巫隊友＝0 抓的場次，都輸
     assert n > 0 and diff < 0
     assert "C30P" not in str(m) and "m0" not in str(m)     # 不含玩家名字
+
+
+def test_merge_keeps_newest_and_dedupes():
+    old = [{"record_no": n, "v": "old"} for n in (5, 4, 3)]
+    new = [{"record_no": n, "v": "new"} for n in (7, 6, 5)]
+    got = B.merge_matches(old, new, 4)
+    assert [m["record_no"] for m in got] == [7, 6, 5, 4] and got[2]["v"] == "new"
+
+
+def test_update_refetches_each_player_once_per_tag(fake_api):
+    B.Fetcher(per_group=2, per_player=60, max_requests=500).run()
+    files = [f for f in os.listdir(os.path.join(B.bulk_dir(), "players"))]
+    n = len(fake_api)
+    assert B.update_players(B.Fetcher(per_player=60, max_requests=500), "t1") == "done"
+    assert len(fake_api) - n == len(files) - 1              # 404 的人不重抓，其餘各 1 次
+    n = len(fake_api)
+    assert B.update_players(B.Fetcher(per_player=60, max_requests=500), "t1") == "done"
+    assert len(fake_api) == n                               # 同一個標記：接續時已更新的人跳過

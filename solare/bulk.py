@@ -5,6 +5,8 @@
 - 每組（職業＋分支）目標＝N × M 場「玩這個職業＋分支的積分場」：前 N 名抓完還不夠，就照排行往後抓，
   直到湊滿或名單用完
 - 存在本機 cache/bulk_<伺服器>/（其他玩家的資料只在本機，不上傳）；可中斷後接續，額度用完隔天接著抓
+- 更新（update()）：已抓過的玩家各重抓最新一頁（50 場）、依場次編號併進去，每人只保留最新 M 場；
+  每人記下這次更新的標記（tag），中斷後接續時已更新的人跳過
 - 跟進場查詢共用額度：每分鐘最多 BULK_PER_MIN 次（其餘留給進場查詢）；排隊／對戰中自動暫停；
   今日剩餘低於 BULK_DAILY_RESERVE 就停
 """
@@ -160,6 +162,50 @@ class Fetcher:
             return str(e) or "cancel"
         except A.AdvisorError as e:
             return f"error：{e}"
+
+
+def merge_matches(old, new, keep):
+    """新抓的場次併進舊的（同場次編號以新的為準），新到舊排序，只留最新 keep 場。"""
+    by = {m["record_no"]: m for m in old}
+    by.update({m["record_no"]: m for m in new})
+    return sorted(by.values(), key=lambda m: m["record_no"], reverse=True)[:keep]
+
+
+def update_players(fetcher, tag):
+    """已抓過的玩家各重抓最新一頁並合併（fetcher＝Fetcher，用它的限速與額度檢查）。
+    回傳結束原因：done／cancel／max／quota／error：訊息。"""
+    d = os.path.join(bulk_dir(), "players")
+    try:
+        files = sorted(os.listdir(d))
+    except OSError:
+        return "done"
+    try:
+        for i, name in enumerate(files):
+            path = os.path.join(d, name)
+            try:
+                with open(path, encoding="utf-8") as f:
+                    j = json.load(f)
+            except (OSError, ValueError):
+                continue
+            if j.get("error") or j.get("updated") == tag:
+                continue
+            try:
+                r = fetcher._get(f"/players/{A.REGION}/{urllib.parse.quote(j['nick'])}", {"limit": 50, "page": 1})
+            except A.AdvisorError as e:
+                if getattr(e, "code", None) != 404:
+                    raise
+                r = {"matches": []}                  # 改名或隱藏：保留舊資料
+            j["matches"] = merge_matches(j.get("matches", []), r.get("matches", []), fetcher.per_player)
+            j["season"] = r.get("season", j.get("season"))
+            j["updated"] = tag
+            A.write_json(path, j)
+            fetcher._report(state="update", step=i + 1, steps=len(files))
+        fetcher._report(state="done")
+        return "done"
+    except Cancelled as e:
+        return str(e) or "cancel"
+    except A.AdvisorError as e:
+        return f"error：{e}"
 
 
 def load_player(nick):

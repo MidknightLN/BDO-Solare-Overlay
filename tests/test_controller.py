@@ -62,3 +62,18 @@ def test_profile_build_error_resets_busy(qapp, monkeypatch):
 def test_start_without_nick(qapp):
     ctl = APP.OverlayController({"region": "TW"})
     assert ctl.start() == APP.T("mw_need_nick") and not ctl.busy
+
+
+def test_unread_enemy_row_still_editable():
+    """隊伍欄有一列讀不到名字：補一格空白對手，懸浮面板還是有那一格可以打字查詢。"""
+    from types import SimpleNamespace
+    from solare import layout as L
+    lay = L.Layout(2560, 1369, 1.0)
+    w = SimpleNamespace(tracker=SimpleNamespace(layout=lay))
+    got = [({"nick": "對手甲", "class": None, "branch": None, "verified": True}, 1600, lay.slots[0]),
+           ({"nick": "對手乙", "class": None, "branch": None, "verified": True}, 1650, lay.slots[1] + 0.003)]
+    enemy = APP.Worker._fill_unread(w, got)
+    assert len(enemy) == 3 and enemy[2][0]["unread"] and enemy[2][0]["nick"] == "" and enemy[2][2] == lay.slots[2]
+    assert [e[0]["nick"] for e in enemy[:2]] == ["對手甲", "對手乙"]
+    texts = [t for t, _, _ in APP.card_segments(enemy[2][0], None)]
+    assert any("讀不到名字" in t for t in texts)

@@ -14,7 +14,7 @@ class Script:
         monkeypatch.setattr(d, "find_names_region_scale", lambda img, lay=None, *a: ((0.7, 0.1, 0.8, 0.2), lay.s)
                             if self.cur.get("panel", True) else None)
         monkeypatch.setattr(d, "read_names_pos", lambda img, me: [(n, 0.5, 0.1) for n in self.cur.get("names", [])])
-        monkeypatch.setattr(d, "read_side", lambda img, region: self.cur.get(
+        monkeypatch.setattr(d, "read_side", lambda img, region, *a, **k: self.cur.get(
             "left" if region[0] == 0.0 else "right", []))
         self.rating_reads = 0
 
@@ -164,6 +164,20 @@ def test_side_vote_one_player_per_row():
     assert [r[0] for r in rows] == ["東南西北", "春夏秋冬晴雨風雪霜", "WXYYTII"]
     assert "WXYYVI" in rows[2][2]           # 錯字留作 API 備用寫法
     assert v.ready()
+
+
+def test_empty_row_retried_at_other_scales(monkeypatch):
+    # 實測：「72 晴雨天」放大 2 倍整行讀不到，1 倍、3 倍讀得到（漏一個字）
+    def fake(img, region, scales=(2,), white=True):
+        rows = [("感覺睏睏的", .450), ("可惜啊", .506)]
+        return rows + [("雨天", .562)] if 3 in scales else rows
+    monkeypatch.setattr(d, "read_side", fake)
+    v = d.SideVote()
+    rows = d.MatchTracker._retry_empty(v, None, (0, 0, 1, 1), fake(None, None))
+    assert rows[-1] == ("雨天", .562) and len(rows) == 3
+    v.add(rows)
+    assert v.empty_slots() == []
+    assert d.MatchTracker._retry_empty(v, None, (0, 0, 1, 1), [("可惜啊", .506)]) == [("可惜啊", .506)]
 
 
 def test_clean_name():

@@ -278,23 +278,28 @@ def white_only(bgr, s_max=60, v_min=150):
     return cv2.cvtColor(out, cv2.COLOR_GRAY2BGR)
 
 
-def read_side(side_img, region):
+def read_side(side_img, region, scales=(2,), white=True):
     """讀一側隊伍欄，回傳 [(名字, 該行中心 y 比例), ...]；只收「等級數字開頭」的行。
-    原圖與「只留白字」各讀一次合併：白字版能濾掉疊在上面的聊天文字，原圖版英數字較準。"""
+    原圖與「只留白字」各讀一次合併：白字版能濾掉疊在上面的聊天文字，原圖版英數字較準。
+    scales：放大倍率（同一行在某些倍率會整行讀不到，例：「72 晴雨天」2 倍讀不到、1 倍與 3 倍讀得到）。"""
     h = side_img.shape[0]
     P = 24
-    big = upscale(pad(side_img, P), 2)           # 補邊：避免貼邊的行被漏掉
     out, seen = [], set()
-    for img in (big, white_only(big)):
-        for text, (_, y1, _, y2) in ocr_lines(img):
-            m = SIDE_LINE.match(text)
-            name = clean_name(m.group(2)) if m else ""
-            if len(name) >= 2 and name not in seen:
-                seen.add(name)
-                y_orig = (y1 + y2) / 2 / 2 - P          # 換回原圖座標（放大 2 倍、補邊 P）
-                yc = region[1] + (region[3] - region[1]) * y_orig / h
-                out.append((name, yc))
+    for sc in scales:
+        big = upscale(pad(side_img, P), sc)          # 補邊：避免貼邊的行被漏掉
+        for img in ((big, white_only(big)) if white else (big,)):
+            for text, (_, y1, _, y2) in ocr_lines(img):
+                m = SIDE_LINE.match(text)
+                name = clean_name(m.group(2)) if m else ""
+                if len(name) >= 2 and name not in seen:
+                    seen.add(name)
+                    y_orig = (y1 + y2) / 2 / sc - P          # 換回原圖座標（放大 sc 倍、補邊 P）
+                    yc = region[1] + (region[3] - region[1]) * y_orig / h
+                    out.append((name, yc))
     return out
+
+
+SIDE_RETRY_SCALES = (1, 3)   # 某一列這張讀不到名字時，那一側再用這些倍率讀一次
 
 
 # 隊伍欄三列血條的固定高度（2560x1369 樣本量測）
@@ -334,6 +339,16 @@ class SideVote:
                 out.append((spellings[0], self.rows_y[k], spellings, icons.vote(self.icons[k], "side"),
                             self.icons[k]))
         return out[:n]
+
+    def slot_of(self, y):
+        """y 比例 → 列索引；離每一列都太遠回傳 None。"""
+        k = min(range(len(self.rows_y)), key=lambda i: abs(self.rows_y[i] - y))
+        return k if abs(self.rows_y[k] - y) < self.tol else None
+
+    def empty_slots(self, rows=()):
+        """還沒讀到任何名字的列（也不在這張剛讀到的 rows 裡）。"""
+        got = {self.slot_of(y) for _, y in rows}
+        return [k for k in range(len(self.rows_y)) if not self.slots.get(k) and k not in got]
 
     def ready(self, n=3):
         rows = self.result(n)
@@ -431,6 +446,7 @@ class MatchTracker:
           呼叫端查到兩位後呼叫 teammates_done() 停止讀面板）；
           ("panel_missing",) 一直找不到語音面板；("started",) 開打（不能退了）；
           ("sides", 我方列, 敵方列, 我方在哪邊 "left"/"right") 讀到左右隊伍欄，列 = (名字, y比例, 錯字候選)；
+          ("survival", 紀錄) 離場時：這場每秒的血條紀錄（survival.HpLog.record）；
           ("left",) 離場；
           ("my_rating", 分數) 場外開著索拉雷面板時讀到自己的分數（有變才回報）。
     省資源：平常只看紅藍條；中上文字 OCR 只在等待期間；面板先整張找一次標題，之後只截名字區塊，
@@ -460,6 +476,9 @@ class MatchTracker:
         self.layout = L.Layout()  # 畫面版面（set_screen 設畫面大小；縮放比例從比分條量）
         self._scales = []         # 最近幾次量到的縮放比例（取中位數，避免單張誤差）
         self.scale_events = []    # 縮放比例變動（給 app 寫進 events.txt）
+        self.hp = None            # 對戰中每秒的血條紀錄（survival.HpLog）；離場時回報 ("survival", 紀錄)
+        self.side_names = {}      # 隊伍欄每列的名字寫法 {"left": [[寫法…] × 3], "right": [...]}
+        self.mine_side = None
 
     def set_screen(self, w, h):
         """遊戲畫面大小（實體像素）；換解析度時呼叫，縮放比例沿用到下次量到比分條。"""
@@ -508,6 +527,12 @@ class MatchTracker:
         self.state = IN_MATCH
         lay = self.layout
         self.sides = (SideVote(lay.slots, lay.slot_tolerance), SideVote(lay.slots, lay.slot_tolerance), [0])
+        from solare import survival
+        import os
+        import time
+        shots = os.path.join(self.debug_dir, "hp", time.strftime("%Y%m%d_%H%M%S")) if self.debug_dir else None
+        self.hp = survival.HpLog(lay.s, self.clock, shots)
+        self.side_names, self.mine_side = {}, None
 
     def _enter_waiting(self):
         self.state = WAITING
@@ -523,7 +548,16 @@ class MatchTracker:
         """兩位隊友都已在 API 查到 → 停止讀面板（由呼叫端在驗證完後告知）。"""
         self.panel_done = True
 
+    def take_unsaved(self):
+        """對戰中途結束（關閉 overlay、關遊戲）：取出這場到目前為止的血條紀錄（沒有回傳 None），之後不會再交出同一筆。"""
+        rec = self.hp.record(self.side_names, self.mine_side) if self.hp is not None and self.hp.samples else None
+        self.hp = None
+        return rec
+
     def _leave(self, ev):
+        rec = self.take_unsaved()
+        if rec:
+            ev.append(("survival", rec))
         self.state, self.sides, self.nowait = IDLE, None, 0
         self.arena_server, self.server_off = None, 0
         ev.append(("left",))
@@ -593,6 +627,7 @@ class MatchTracker:
 
         if self.state == IN_MATCH:
             self._tick_sides(grab, ev)
+            self._tick_hp(grab)
             return ev
 
         waiting = is_waiting(grab(self.layout.center))
@@ -645,6 +680,15 @@ class MatchTracker:
             ev.append(("waiting",))
         self._tick_panel(grab, ev)
         return ev
+
+    def _tick_hp(self, grab):
+        """每秒量一次左右隊伍欄的血條（兩小塊截圖＋數紅色像素，約幾毫秒）。"""
+        if self.hp is None:
+            return
+        lay = self.layout
+        left, right = grab(lay.side_left), grab(lay.side_right)
+        if left is not None and right is not None:
+            self.hp.add(left, right, lay)
 
     def _debug(self, tag, img, result):
         """存下這次 OCR 的輸入圖與結果：cache/debug/<時間>_<tag>.png ＋ ocr.txt。"""
@@ -723,6 +767,15 @@ class MatchTracker:
         except Exception:
             return {}
 
+    @staticmethod
+    def _retry_empty(vote, img, region, rows):
+        """有列還沒讀到名字：換倍率再讀一次，只補進那些空著的列。"""
+        empty = vote.empty_slots(rows)
+        if not empty:
+            return rows
+        extra = [(n, y) for n, y in read_side(img, region, SIDE_RETRY_SCALES, white=False) if vote.slot_of(y) in empty]
+        return rows + extra
+
     def _tick_sides(self, grab, ev):
         if not self.sides:
             return
@@ -730,6 +783,7 @@ class MatchTracker:
         lay = self.layout
         li, ri = grab(lay.side_left), grab(lay.side_right)
         lr, rr = read_side(li, lay.side_left), read_side(ri, lay.side_right)
+        lr, rr = self._retry_empty(left, li, lay.side_left, lr), self._retry_empty(right, ri, lay.side_right, rr)
         self._debug("left", li, [n for n, _ in lr])
         self._debug("right", ri, [n for n, _ in rr])
         left.add(lr, self._side_icon_fn(li, "left", lay.side_left))
@@ -746,5 +800,12 @@ class MatchTracker:
             mine = [r for r in mine_rows if not has_me(r)]
             me_y = next((r[1] for r in mine_rows if has_me(r)), None)   # 自己那一列（顯示自己的資訊，不查 API）
             self.last_sides = (mine_rows, enemy_rows)
+            self.mine_side = mine_side
+            for side, rows in (("left", lr), ("right", rr)):
+                slots = [[] for _ in lay.slots]
+                for r in rows:
+                    k = min(range(len(lay.slots)), key=lambda i: abs(lay.slots[i] - r[1]))
+                    slots[k] = list(r[2])
+                self.side_names[side] = slots
             ev.append(("sides", mine, enemy_rows, mine_side, me_y))
             self.sides = None

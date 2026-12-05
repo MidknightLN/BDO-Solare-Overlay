@@ -4,7 +4,7 @@
 每場的 rank_rating 是賽後分數；開打前分數＝賽後分數 − 該場加減分。
 """
 from collections import Counter, defaultdict
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from solare import advisor as A
 
@@ -20,6 +20,12 @@ def local_time(m):
     """API 的 UTC 時間 → 本地時間（不帶時區）。"""
     t = datetime.fromisoformat(m["match_date"].replace("Z", "+00:00"))
     return t.astimezone().replace(tzinfo=None)
+
+
+def game_day(m):
+    """這場算哪一天：清晨 session.DAY_START_HOUR 點以前算前一天（索拉雷開到凌晨 1 點，打到半夜還是同一天）。"""
+    from solare.session import DAY_START_HOUR
+    return (local_time(m) - timedelta(hours=DAY_START_HOUR)).date()
 
 
 def pre_rating(m, nick):
@@ -40,7 +46,7 @@ def my_classes(ms, nick):
 
 
 def filter_matches(ms, nick, cls=None, min_rating=None, start=None, end=None):
-    """cls＝(職業, 分支)；min_rating＝開打前分數下限；start／end＝日期（date，含當天）。"""
+    """cls＝(職業, 分支)；min_rating＝開打前分數下限；start／end＝日期（date，含當天；以 game_day 算哪一天）。"""
     out = []
     for m in ms:
         p = me_row(m, nick)
@@ -52,7 +58,7 @@ def filter_matches(ms, nick, cls=None, min_rating=None, start=None, end=None):
             r = pre_rating(m, nick)
             if r is None or r < min_rating:
                 continue
-        d = local_time(m).date()
+        d = game_day(m)
         if (start and d < start) or (end and d > end):
             continue
         out.append(m)
@@ -70,6 +76,16 @@ def overview(ms, nick):
             series.append((local_time(m), p["rank_rating"]))
     return {"n": n, "w": w, "wr": w / n if n else None,
             "pts": sum(m.get("vary_rank_rating") or 0 for m in ms), "series": series}
+
+
+def peak(ms, nick):
+    """這些場次裡賽後分數最高的一場 → (分數, 時間)；同分取最早；沒有分數回傳 None。"""
+    best = None
+    for m in sorted(ms, key=lambda m: m["record_no"]):
+        p = me_row(m, nick)
+        if p and p.get("rank_rating") is not None and (best is None or p["rank_rating"] > best[0]):
+            best = (p["rank_rating"], local_time(m))
+    return best
 
 
 def confidence(n, k=None):
@@ -253,7 +269,7 @@ def rule_effects(ms, nick, k=None, gap_min=SESSION_GAP_MIN):
 # ---------------------------------------------------------------- 練角（個人）
 # 對手／隊友當時的近期場次不在自己的場次紀錄裡，要靠 overlay 進場時記下的
 # 每位隊友「這個職業近期出現幾次」（decisions.jsonl 的 class_recent），再對回那場的勝負。
-DECISION_WINDOW = (-5, 25)   # 判斷紀錄時間前後幾分鐘內開打的場次才算同一場
+DECISION_WINDOW = (-5, 40)   # 進場後幾分鐘內的場次才算同一場（API 的時間約在離場後 6 分鐘；長的場次打到 15 分鐘以上）
 
 
 def read_decisions(path=None):
@@ -270,13 +286,13 @@ def read_decisions(path=None):
 
 
 def decision_match(entry, ms):
-    """判斷紀錄對到的場次：時間在範圍內、隊友名字對得上（容許 OCR 錯一個字）；對不到回傳 None。"""
+    """判斷紀錄對到的場次：時間在範圍內、隊友名字對得上（容許 OCR 錯一個字）的最早一場；對不到回傳 None。"""
     from datetime import timedelta
     from solare.session import similar
     t = datetime.strptime(entry["time"], "%Y-%m-%d %H:%M:%S")
     lo, hi = t + timedelta(minutes=DECISION_WINDOW[0]), t + timedelta(minutes=DECISION_WINDOW[1])
     mates = [m["nick"] for m in entry.get("mates", []) if m.get("nick") not in (None, "?")]
-    for m in ms:
+    for m in sorted(ms, key=local_time):
         if not lo <= local_time(m) <= hi:
             continue
         names = [p["user_nickname"] for p in m.get("allies", [])]
@@ -338,3 +354,56 @@ def alt_effect(ms, nick, entries, max_n=None, k=None, counts=None):
     verdict = "few" if n < MIN_GAMES else "effective" if adj <= A.RULES["zero_grab_remind"] else "none"
     return {"key": "alt_class", "when": "pre", "n": n, "w": w, "wr": wr, "base": base,
             "diff": diff, "adj": adj, "verdict": verdict, "known": hit}
+
+
+# ---------------------------------------------------------------- 分數分段
+BAND = 100            # 每段幾分
+BAND_MIN_GAMES = 5    # 分段少於幾場只列出、不拿來比
+
+
+def band_of(rating):
+    return None if rating is None else int(rating // BAND * BAND)
+
+
+def rating_bands(ms, nick):
+    """依開打前分數每 BAND 分一段：[{"band", "n", "min", "avg_min", "dpm", "ccm", "d", "mate_d", "taken", "opp", "wr"}]，低分到高分。
+    每分鐘的數字（dpm、ccm、taken）＝這段總量 ÷ 總分鐘（場次長短不同，長的場次佔比較重）；其餘是每場平均。"""
+    by = defaultdict(list)
+    for m in ms:
+        p, t = me_row(m, nick), (m.get("play_time_seconds") or 0) / 60
+        b = band_of(pre_rating(m, nick))
+        if not p or not t or b is None:
+            continue
+        opp = [r for r in (_pre(q) for q in m.get("enemies", [])) if r is not None]
+        by[b].append({"t": t, "dmg": p["damage_done"], "cc": p["cc_applied_count"], "d": p["death_count"],
+                      "mate_d": sum(q["death_count"] for q in m["allies"] if q is not p),
+                      "tk": p["damage_taken"], "opp": sum(opp) / len(opp) if opp else None,
+                      "w": bool(m["is_winner"])})
+    out = []
+    for b in sorted(by):
+        v = by[b]
+        mean = lambda k: (lambda xs: sum(xs) / len(xs) if xs else None)([x[k] for x in v if x[k] is not None])
+        mins = sum(x["t"] for x in v)
+        per_min = lambda k: sum(x[k] for x in v) / mins
+        out.append({"band": b, "n": len(v), "min": mins, "avg_min": mins / len(v),
+                    "dpm": per_min("dmg"), "ccm": per_min("cc"), "d": mean("d"),
+                    "mate_d": mean("mate_d"), "taken": per_min("tk"), "opp": mean("opp"), "wr": mean("w")})
+    return out
+
+
+def band_trend(rows, band):
+    """band 這段的傷害/分 vs（1）比它低的所有場次（總傷害 ÷ 總分鐘）、（2）前一段（band − BAND）。
+    回傳 {"band", "n", "dpm", "below": (分界, 平均, 比例差) 或 None, "prev": (前一段, 平均, 比例差) 或 None}；
+    這段沒有資料回傳 None。"""
+    cur = next((r for r in rows if r["band"] == band), None)
+    if cur is None:
+        return None
+    low = [r for r in rows if r["band"] < band]
+    n_low = sum(r["n"] for r in low)
+    below = None
+    if n_low >= BAND_MIN_GAMES:
+        avg = sum(r["dpm"] * r["min"] for r in low) / sum(r["min"] for r in low)
+        below = (band, avg, cur["dpm"] / avg - 1)
+    prev = next((r for r in rows if r["band"] == band - BAND and r["n"] >= BAND_MIN_GAMES), None)
+    return {"band": band, "n": cur["n"], "dpm": cur["dpm"], "below": below,
+            "prev": (prev["band"], prev["dpm"], cur["dpm"] / prev["dpm"] - 1) if prev else None}

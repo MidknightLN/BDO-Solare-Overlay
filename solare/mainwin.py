@@ -20,8 +20,8 @@ import webbrowser
 import zipfile
 
 from PySide6.QtCharts import QChart, QChartView, QLineSeries, QValueAxis
-from PySide6.QtCore import QDate, QObject, QTimer, Qt, Signal, Slot
-from PySide6.QtGui import QColor, QGuiApplication, QPainter
+from PySide6.QtCore import QDate, QObject, QSize, QTimer, Qt, Signal, Slot
+from PySide6.QtGui import QBrush, QColor, QGuiApplication, QPainter
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QFrame, QScrollArea, QSizePolicy, QComboBox, QDateEdit, QDoubleSpinBox, QFileDialog,
                                QFormLayout, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QMessageBox,
                                QProgressBar, QPushButton, QSpinBox, QStackedWidget, QTableWidget,
@@ -147,6 +147,28 @@ def signed_color(v):
     return GOOD if v > 0.005 else BAD if v < -0.005 else None
 
 
+def trend_text(tr):
+    """目前分段的傷害/分 vs 比它低的所有場次、vs 前一段 → 一句話（例：有達到 1700 分以前的平均，但比 1600 分段低 12%）。"""
+    if not tr:
+        return ""
+    k = lambda v: f"{v / 1000:.1f}k"
+    parts = []
+    if tr["below"]:
+        b, avg, rel = tr["below"]
+        parts.append((rel >= 0, T("bd_below_up" if rel >= 0 else "bd_below_down", b=b, v=k(avg), p=f"{abs(rel):.0%}")))
+    if tr["prev"]:
+        b, avg, rel = tr["prev"]
+        parts.append((rel >= 0, T("bd_prev_up" if rel >= 0 else "bd_prev_down", b=b, v=k(avg), p=f"{abs(rel):.0%}")))
+    head = T("bd_head", b=tr["band"], n=tr["n"], v=k(tr["dpm"]))
+    if not parts:
+        return head + T("bd_no_compare")
+    text = parts[0][1]
+    if len(parts) == 2:
+        text += T("bd_but" if parts[0][0] != parts[1][0] else "bd_and") + parts[1][1]
+    few = T("bd_few") if tr["n"] < AN.BAND_MIN_GAMES else ""
+    return head + text + few
+
+
 def make_table(headers):
     t = QTableWidget(0, len(headers))
     t.setHorizontalHeaderLabels(headers)
@@ -158,6 +180,49 @@ def make_table(headers):
     return t
 
 
+class FitChartView(QChartView):
+    """建議大小固定：QChartView 的建議大小會跟著圖表目前大小長（上限螢幕 2/3），放在可捲動的頁面裡會越撐越高、
+    出現捲軸；固定後只用視窗剩下的空間，貼合視窗。"""
+
+    def sizeHint(self):
+        return QSize(400, 250)
+
+
+class FitTabs(QTabWidget):
+    """建議大小固定（同 FitChartView）：分頁裡的表格只用視窗剩下的高度，放不下時在表格裡捲動，不撐出整頁捲軸。"""
+
+    def sizeHint(self):
+        return QSize(400, 300)
+
+
+def fit_rows(t, n):
+    """表格固定高度剛好放得下 n 列（含標題列與橫向捲軸）。"""
+    h = t.horizontalHeader().sizeHint().height() + n * t.verticalHeader().defaultSectionSize()
+    t.setFixedHeight(h + 2 * t.frameWidth() + t.horizontalScrollBar().sizeHint().height())
+
+
+CURRENT_BG = QColor(255, 200, 0, 70)     # 相性表裡這場的隊友／對手職業整列底色
+
+
+def class_item(cls, branch, value):
+    """職業欄：記下 (職業, 分支)，對這場的隊友／對手時用。"""
+    it = NumItem(A.class_label(cls, branch), value)
+    it.setData(Qt.UserRole, (cls, branch))
+    return it
+
+
+def mark_rows(t, keys, tip):
+    """表格第一欄記的 (職業, 分支) 在 keys 裡的列整列上底色。"""
+    for i in range(t.rowCount()):
+        first = t.item(i, 0)
+        on = first is not None and first.data(Qt.UserRole) in keys
+        for j in range(t.columnCount()):
+            it = t.item(i, j)
+            if it is not None:
+                it.setBackground(CURRENT_BG if on else QBrush())
+                it.setToolTip(tip if on else "")
+
+
 def fill_table(t, rows, sortable=True):
     """rows：每列 [NumItem, …]。"""
     t.setSortingEnabled(False)
@@ -166,6 +231,8 @@ def fill_table(t, rows, sortable=True):
         for j, item in enumerate(row):
             t.setItem(i, j, item)
     t.setSortingEnabled(sortable)
+
+
 
 
 class MainWindow(QWidget):
@@ -184,6 +251,8 @@ class MainWindow(QWidget):
         self.bridge.tested.connect(self.on_tested)
         self.bridge.synced.connect(self.on_synced)
         self._an_ms = None             # 對戰分析用的場次（第一次打開該頁才讀）
+        self._mate_cards = []          # 這場的隊友（進場時讀到的）
+        self._current = {"mates": set(), "enemies": set()}     # 相性表要標出的這場隊友／對手職業
         self.setWindowTitle(T("mw_title"))
         self.resize(760, 520)
 
@@ -372,6 +441,38 @@ class MainWindow(QWidget):
     @Slot()
     def on_left(self):
         self.lbl_state.setText(T("mw_state_idle"))
+        self._mate_cards = []
+        self._current = {"mates": set(), "enemies": set()}
+        self._mark_current()
+
+    @Slot(list, list, str)
+    def on_mates(self, mates, ratings, err):
+        """進場時讀到的隊友：相性表標出他們的職業。"""
+        self._mate_cards = list(mates)
+        self._mark_mates()
+
+    @Slot(int, dict, object)
+    def on_mate_updated(self, idx, card, rating):
+        """改名重查後的隊友換掉那一位再標一次。"""
+        if 0 <= idx < len(self._mate_cards):
+            self._mate_cards[idx] = card
+            self._mark_mates()
+
+    def _mark_mates(self):
+        self._current["mates"] = {(c["class"], c["branch"]) for c in self._mate_cards if c.get("class") is not None}
+        self._mark_current()
+
+    @Slot(list, list, tuple, str)
+    def on_sides(self, mine, enemy, geom, mine_side):
+        """開打後雙方：相性表標出這場的隊友與對手職業。"""
+        key = lambda rows: {(c["class"], c["branch"]) for c, _, _ in rows
+                            if c.get("class") is not None and not c.get("me")}
+        self._current = {"mates": key(mine), "enemies": key(enemy)}
+        self._mark_current()
+
+    def _mark_current(self):
+        mark_rows(self.tb_mates, self._current["mates"], T("an_current_mate"))
+        mark_rows(self.tb_enemies, self._current["enemies"], T("an_current_enemy"))
 
     def _refresh_api(self):
         n = A._stats.get("daily_remaining")
@@ -562,22 +663,24 @@ class MainWindow(QWidget):
         self.sp_an_rating = QSpinBox(minimum=0, maximum=4000, singleStep=50, specialValueText=T("an_any"))
         self.de_from = QDateEdit(calendarPopup=True, displayFormat="yyyy-MM-dd")
         self.de_to = QDateEdit(calendarPopup=True, displayFormat="yyyy-MM-dd")
-        for x in (self.cb_an_class, QLabel(T("an_min_rating")), self.sp_an_rating,
-                  QLabel(T("an_from")), self.de_from, QLabel(T("an_to")), self.de_to):
-            filt.addWidget(x)
-        filt.addStretch(1)
+        dates = QHBoxLayout()                       # 日期另起一行：視窗不寬時篩選列不會撐出橫向捲軸
+        for row, xs in ((filt, (self.cb_an_class, QLabel(T("an_min_rating")), self.sp_an_rating)),
+                        (dates, (QLabel(T("an_from")), self.de_from, QLabel(T("an_to")), self.de_to))):
+            for x in xs:
+                row.addWidget(x)
+            row.addStretch(1)
         self.cb_an_class.currentIndexChanged.connect(self.refresh_analysis)
         self.sp_an_rating.valueChanged.connect(self.refresh_analysis)
         self.de_from.dateChanged.connect(self.refresh_analysis)
         self.de_to.dateChanged.connect(self.refresh_analysis)
-        self.lbl_overview = QLabel(styleSheet="font-size: 14px;")
+        self.lbl_overview = QLabel(wordWrap=True, styleSheet="font-size: 14px;")
         self.lbl_big = QLabel(wordWrap=True, styleSheet="color: gray;")     # 大數據相性表：依設定的伺服器
         self.chart = QChart()
         self.chart.legend().hide()
         self.chart.setTitle(T("an_chart_title"))
-        self.chart_view = QChartView(self.chart)
+        self.chart_view = FitChartView(self.chart)
         self.chart_view.setRenderHint(QPainter.Antialiasing)
-        self.chart_view.setMinimumHeight(170)
+        self.chart_view.setMinimumHeight(200)
         self.tb_rules = make_table([T("an_col_rule"), T("an_col_when"), T("an_col_n"), T("an_col_wr"), T("an_col_base"),
                                     T("an_col_diff"), T("an_col_adj"), T("an_col_verdict"), T("an_col_hint")])
         cols = [T("an_col_class"), T("an_col_n"), T("an_col_wr"), T("an_col_diff"), T("an_col_big"), T("an_col_adj"),
@@ -585,7 +688,8 @@ class MainWindow(QWidget):
         self.tb_mates, self.tb_enemies = make_table(cols), make_table(cols)
         self.tb_zero = make_table([T("an_col_case"), T("an_col_n"), T("an_col_wr"), T("an_col_diff")])
         self.tb_session = make_table([T("an_col_case"), T("an_col_n"), T("an_col_wr"), T("an_col_diff")])
-        self.tabs = QTabWidget()
+        self.tabs = FitTabs()
+        self.tabs.addTab(self.chart_view, T("an_tab_chart"))       # 走勢圖自己一頁：圖和表格都能用到整個高度
         for key, table, help_key in (("an_tab_rules", self.tb_rules, "an_rules_help"),
                                      ("an_tab_mates", self.tb_mates, "an_mates_help"),
                                      ("an_tab_enemies", self.tb_enemies, "an_enemies_help"),
@@ -599,14 +703,53 @@ class MainWindow(QWidget):
                                     wordWrap=True, styleSheet="color: gray;"))
             bl.addWidget(table)
             self.tabs.addTab(box, T(key))
+            if key == "an_tab_rules":
+                self.tab_rules = box
+        self.tabs.addTab(self._bands_tab(), T("an_tab_bands"))
         self.tabs.addTab(self._review_tab(), T("an_tab_review"))
         lay.addLayout(top)
         lay.addLayout(filt)
+        lay.addLayout(dates)
         lay.addWidget(self.lbl_overview)
         lay.addWidget(self.lbl_big)
-        lay.addWidget(self.chart_view, 2)
-        lay.addWidget(self.tabs, 3)
+        lay.addWidget(self.tabs, 1)
         return w
+
+    def _bands_tab(self):
+        """分段：依開打前分數每 100 分一段，看傷害、控場等的趨勢（最上面一句講目前分段跟以前比）。"""
+        box = QWidget()
+        bl = QVBoxLayout(box)
+        bl.setContentsMargins(0, 4, 0, 0)
+        bl.addWidget(QLabel(T("bd_help", n=AN.BAND_MIN_GAMES), wordWrap=True, styleSheet="color: gray;"))
+        self.lbl_bands = QLabel(wordWrap=True, styleSheet="font-size: 14px;")
+        bl.addWidget(self.lbl_bands)
+        self.tb_bands = make_table([T("bd_col_band"), T("an_col_n"), T("bd_col_min"), T("rv_col_dpm"), T("bd_col_ccm"), T("bd_col_d"),
+                                    T("bd_col_mate_d"), T("bd_col_taken"), T("bd_col_opp"), T("an_col_wr")])
+        bl.addWidget(self.tb_bands, 1)
+        return box
+
+    def _fill_bands(self, ms, nick):
+        rows = AN.rating_bands(ms, nick)
+        latest = max(ms, key=lambda m: m["record_no"], default=None)
+        band = AN.band_of(AN.pre_rating(latest, nick)) if latest else None
+        self.lbl_bands.setText(trend_text(AN.band_trend(rows, band)) if band is not None else "")
+        gray = QColor("gray")
+        out = []
+        for r in rows:
+            few = r["n"] < AN.BAND_MIN_GAMES
+            col = gray if few else None
+            num = lambda v, f: "-" if v is None else f.format(v)
+            out.append([NumItem(f"{r['band']}–{r['band'] + AN.BAND - 1}" + (" ◀" if r["band"] == band else ""), r["band"], col),
+                        NumItem(str(r["n"]), r["n"], col),
+                        NumItem(num(r["avg_min"], "{:.1f}"), r["avg_min"] or 0, col),
+                        NumItem(num(r["dpm"], "{:,.0f}"), r["dpm"] or 0, col),
+                        NumItem(num(r["ccm"], "{:.2f}"), r["ccm"] or 0, col),
+                        NumItem(num(r["d"], "{:.2f}"), r["d"] or 0, col),
+                        NumItem(num(r["mate_d"], "{:.1f}"), r["mate_d"] or 0, col),
+                        NumItem(num(r["taken"], "{:,.0f}"), r["taken"] or 0, col),
+                        NumItem(num(r["opp"], "{:.0f}"), r["opp"] or 0, col),
+                        NumItem(num(r["wr"], "{:.0%}"), r["wr"] or 0, col)])
+        fill_table(self.tb_bands, out, False)
 
     def _review_tab(self):
         """複盤：上面每場一列（結論），點一場在下面看每個人這場 vs 他自己同職業平常的數字。"""
@@ -618,13 +761,17 @@ class MainWindow(QWidget):
                             wordWrap=True, styleSheet="color: gray;"))
         self.lbl_review = QLabel(wordWrap=True)
         bl.addWidget(self.lbl_review)
-        self.tb_rv_matches = make_table([T("rv_col_time"), T("rv_col_result"), T("rv_col_me"), T("rv_col_verdict")])
-        self.tb_rv_detail = make_table([T("rv_col_side"), T("rv_col_name"), T("an_col_class"), T("rv_col_dpm"),
-                                        T("rv_col_norm"), T("rv_col_rel"), T("rv_col_kd"), T("rv_col_cc"),
-                                        T("rv_col_share")])
+        self.tb_rv_matches = make_table([T("rv_col_time"), T("rv_col_result"), T("bd_col_band"), T("rv_col_me"),
+                                         T("rv_col_me_all"), T("rv_col_verdict")])
+        self.tb_rv_detail = make_table([T("rv_col_side"), T("rv_col_name"), T("an_col_class"), T("bd_col_band"),
+                                        T("rv_col_dpm"), T("rv_col_norm"), T("rv_col_rel"), T("rv_col_norm_all"),
+                                        T("rv_col_rel_all"), T("rv_col_kd"), T("rv_col_cc"),
+                                        T("rv_col_share"), T("rv_col_alive"), T("rv_col_order"),
+                                        T("rv_col_dpm_alive")])
         self.tb_rv_matches.itemSelectionChanged.connect(self._show_review)
         bl.addWidget(self.tb_rv_matches, 1)
-        bl.addWidget(self.tb_rv_detail, 1)
+        bl.addWidget(self.tb_rv_detail)
+        fit_rows(self.tb_rv_detail, 6)          # 一場固定 6 人：剛好放得下，其餘高度給場次列表
         self._rv = []
         return box
 
@@ -632,14 +779,18 @@ class MainWindow(QWidget):
 
     def _fill_review(self, ms, nick):
         from solare import review as RV
+        from solare import survival
         store = RV.load()
+        surv = survival.load()
         mine = self._an_ms or []
         recent = sorted(ms, key=lambda m: m["record_no"], reverse=True)[:self.REVIEW_MAX]
-        self._rv = [(m, RV.review_match(m, nick, mine, store)) for m in recent]
+        self._rv = [(m, RV.review_match(m, nick, mine, store, surv)) for m in recent]
         rows = []
         for i, (m, rv) in enumerate(self._rv):
             me = next((r for r in rv if r["side"] == "me"), None)
             rel = me["rel"] if me else None
+            rel_all = me["rel_all"] if me else None
+            band = me["stats"]["band"] if me else None
             low = [r for r in rv if r["side"] in ("me", "mate") and r["flag"] == "low"]
             if not any(r["side"] == "mate" and RV.enough(r["norm"]) for r in rv) and rel is None:
                 verdict = T("rv_v_nodata")
@@ -652,8 +803,11 @@ class MainWindow(QWidget):
             rows.append([item,
                          NumItem(f"{T('rv_win') if m['is_winner'] else T('rv_loss')} {m.get('vary_rank_rating') or 0:+d}",
                                  m.get("vary_rank_rating") or 0, GOOD if m["is_winner"] else BAD),
+                         NumItem("-" if band is None else str(band), band or 0),
                          NumItem("-" if rel is None else f"{rel:+.0%}", -9 if rel is None else rel,
                                  None if rel is None else signed_color(rel)),
+                         NumItem("-" if rel_all is None else f"{rel_all:+.0%}", -9 if rel_all is None else rel_all,
+                                 None if rel_all is None else signed_color(rel_all)),
                          NumItem(verdict, len(low), BAD if low else None)])
         fill_table(self.tb_rv_matches, rows)
         self.tb_rv_matches.sortItems(0, Qt.DescendingOrder)
@@ -665,6 +819,11 @@ class MainWindow(QWidget):
                 return T("rv_sum_none", who=label)
             return T("rv_sum", who=label, rel=f"{v['rel']:+.0%}", dd=f"{v['dd']:+.1f}", low=v["low"], n=v["n"])
         self.lbl_review.setText(T("rv_sum_head", n=len(self._rv)) + part("me", T("rv_you")) + "｜" + part("mate", T("rv_mates")))
+        latest = max(ms, key=lambda m: m["record_no"], default=None)
+        band = AN.band_of(AN.pre_rating(latest, nick)) if latest else None
+        trend = AN.band_trend(AN.rating_bands(ms, nick), band) if band is not None else None
+        if trend:
+            self.lbl_review.setText(trend_text(trend) + "\n" + self.lbl_review.text())
         fill_table(self.tb_rv_detail, [])
 
     def _show_review(self):
@@ -678,28 +837,47 @@ class MainWindow(QWidget):
         side_text = {"me": T("rv_you"), "mate": T("rv_mate"), "enemy": T("rv_enemy")}
         rows = []
         for j, r in enumerate(self._rv[i][1]):
-            s, n = r["stats"], r["norm"]
-            if n is None:
-                norm_text = T("rv_no_norm")
-            elif not RV.enough(n):
-                norm_text = T("rv_few", n=n["n"])
-            else:
-                norm_text = f"{n['dpm'] / 1000:.1f}k"
+            s, n, na = r["stats"], r["norm"], r["norm_all"]
+
+            def norm_text(n):
+                if n is None:
+                    return T("rv_no_norm")
+                if not RV.enough(n):
+                    return T("rv_few", n=n["n"])
+                return f"{n['dpm'] / 1000:.1f}k"
             kd = f"{s['k']}/{s['d']}" + (f"（{n['k']:.1f}/{n['d']:.1f}）" if RV.enough(n) else "")
             color = BAD if r["flag"] == "low" else GOOD if r["flag"] == "high" else None
+            a = r["alive"]
+            if a:
+                alive_text = f"{int(a['alive']) // 60}:{int(a['alive']) % 60:02d}（{a['share']:.0%}）"
+                rounds_tip = T("rv_rounds", r="、".join(f"{int(x) // 60}:{int(x) % 60:02d}" for x in a["rounds"]))
+                dpa = a["dpm_alive"]
+            else:
+                alive_text, rounds_tip, dpa = "-", "", None
+            alive_item = NumItem(alive_text, a["share"] if a else -1)
+            alive_item.setToolTip(rounds_tip)
+            order = a.get("order") if a else None
+            order_item = NumItem(" ".join(str(o or 0) for o in order) if order else "-",
+                                 sum(o == 1 for o in order) if order else -1)     # 依第一個倒下（1）的次數排序
+            order_item.setToolTip(T("rv_order_tip"))
+            pct = lambda v: NumItem("-" if v is None else f"{v:+.0%}", -9 if v is None else v,
+                                    None if v is None else signed_color(v))
             rows.append([NumItem(side_text[r["side"]], j), NumItem(r["nick"], j, color),
                          NumItem(A.class_label(*s["cls"]), j),
-                         NumItem(f"{s['dpm'] / 1000:.1f}k", s["dpm"]), NumItem(norm_text, n["dpm"] if RV.enough(n) else 0),
-                         NumItem("-" if r["rel"] is None else f"{r['rel']:+.0%}", -9 if r["rel"] is None else r["rel"],
-                                 None if r["rel"] is None else signed_color(r["rel"])),
+                         NumItem("-" if s["band"] is None else str(s["band"]), s["band"] or 0),
+                         NumItem(f"{s['dpm'] / 1000:.1f}k", s["dpm"]),
+                         NumItem(norm_text(n), n["dpm"] if RV.enough(n) else 0), pct(r["rel"]),
+                         NumItem(norm_text(na), na["dpm"] if RV.enough(na) else 0), pct(r["rel_all"]),
                          NumItem(kd, s["d"], BAD if r["dd"] is not None and r["dd"] >= RV.MORE_DEATHS else None),
-                         NumItem(str(s["cc"]), s["cc"]), NumItem(f"{s['share']:.0%}", s["share"])])
+                         NumItem(str(s["cc"]), s["cc"]), NumItem(f"{s['share']:.0%}", s["share"]),
+                         alive_item, order_item, NumItem("-" if dpa is None else f"{dpa / 1000:.1f}k", dpa or 0)])
         fill_table(self.tb_rv_detail, rows, False)
 
     @Slot(int)
     def _on_page(self, row):
-        if row == self.analysis_row and self._an_ms is None:
-            self.load_analysis()
+        if row == self.analysis_row:
+            if self._an_ms is None:
+                self.load_analysis()
 
     def load_analysis(self):
         """讀本機場次快取（不花 API），更新職業選單與日期範圍。"""
@@ -721,7 +899,7 @@ class MainWindow(QWidget):
         i = self.cb_an_class.findData(keep)
         self.cb_an_class.setCurrentIndex(max(i, 0))
         if self._an_ms:
-            days = [AN.local_time(m).date() for m in self._an_ms]
+            days = [AN.game_day(m) for m in self._an_ms]
             lo, hi = min(days), max(days)
             self.de_from.setDate(QDate(lo.year, lo.month, lo.day))
             self.de_to.setDate(QDate(hi.year, hi.month, hi.day))
@@ -745,15 +923,21 @@ class MainWindow(QWidget):
         ms = self.analysis_filtered()
         ov = AN.overview(ms, nick)
         self.lbl_big.setText(self.big_data_text())
-        self.lbl_overview.setText(T("an_overview", n=ov["n"], w=ov["w"], l=ov["n"] - ov["w"],
-                                    wr=f"{ov['wr']:.0%}" if ov["wr"] is not None else "-", pts=f"{ov['pts']:+d}"))
+        text = T("an_overview", n=ov["n"], w=ov["w"], l=ov["n"] - ov["w"],
+                 wr=f"{ov['wr']:.0%}" if ov["wr"] is not None else "-", pts=f"{ov['pts']:+d}")
+        top = AN.peak(self._an_ms, nick)            # 整季（不受上方篩選影響）
+        if top:
+            now = AN.overview(self._an_ms, nick)["series"]
+            text += T("an_peak", r=top[0], d=top[1].strftime("%m/%d"), now=now[-1][1] if now else "-")
+        self.lbl_overview.setText(text)
         self._draw_chart(ov["series"])
         base = ov["wr"] or 0
         self._fill_rules(ms, nick)
+        self._fill_bands(ms, nick)
         self._fill_review(ms, nick)
         lv = {"low": T("an_conf_low"), "mid": T("an_conf_mid"), "high": T("an_conf_high")}
         for table, side in ((self.tb_mates, "allies"), (self.tb_enemies, "enemies")):
-            fill_table(table, [[NumItem(A.class_label(r["cls"], r["branch"]), -1 if r["adj"] is None else r["adj"]),
+            fill_table(table, [[class_item(r["cls"], r["branch"], -1 if r["adj"] is None else r["adj"]),
                                 NumItem(str(r["n"]), r["n"]),
                                 NumItem("-" if r["wr"] is None else f"{r['wr']:.0%}", r["wr"] or 0),
                                 NumItem("-" if r["diff"] is None else f"{r['diff']:+.0%}", r["diff"] or 0,
@@ -764,6 +948,7 @@ class MainWindow(QWidget):
                                         None if r["adj"] is None else signed_color(r["adj"])),
                                 NumItem(lv[r["level"]], r["conf"])]
                                for r in AN.class_table(ms, nick, side)])
+        self._mark_current()
         z = AN.zero_grab(ms, nick)
         fill_table(self.tb_zero, [self._rate_row(T("an_" + k), *z[k], base) for k in ("zero", "grab")], False)
         fill_table(self.tb_session, [self._rate_row(T("an_session_row", a=a, b=b) if b < 999
@@ -829,7 +1014,7 @@ class MainWindow(QWidget):
         self.nav.setCurrentRow(self.analysis_row)
         if self._an_ms is None:
             self.load_analysis()
-        self.tabs.setCurrentIndex(0)
+        self.tabs.setCurrentWidget(self.tab_rules)
         self.open_window()
         self.notify(T("an_first_done"))
 

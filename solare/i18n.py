@@ -73,6 +73,8 @@ MSG = {
     "compat_none": ("相性 無紀錄", "Compat: none"),
     "not_found_edit": ("查無此人(可改名)", "Not found (edit name)"),
     "not_found": ("查無紀錄", "No record"),
+    "unread": ("讀不到名字", "Name unreadable"),
+    "unread_type": ("輸入名字後按 Enter 查詢", "Type the name and press Enter"),
     "failed": ("查詢失敗", "Query failed"),
     "marked": ("雷", "Marked"),
     "opp_high": ("⚠ 比你高 {d}", "⚠ {d} above you"),
@@ -244,6 +246,8 @@ MSG.update({
     "an_from": ("從", "From"),
     "an_to": ("到", "To"),
     "an_overview": ("{n} 場　{w} 勝 {l} 敗　勝率 {wr}　分數 {pts}", "{n} games  {w}W {l}L  win rate {wr}  rating {pts}"),
+    "an_peak": ("　本季最高 {r}（{d}）　目前 {now}", "  season high {r} ({d})  now {now}"),
+    "an_tab_chart": ("分數走勢", "Rating chart"),
     "an_tab_mates": ("隊友職業", "Teammate classes"),
     "an_tab_enemies": ("對手職業", "Opponent classes"),
     "an_tab_zero": ("0 抓影響", "Zero grabs"),
@@ -289,23 +293,66 @@ MSG.update({
     "an_hint_on": ("開", "On"),
     "an_hint_off": ("關", "Off"),
     "an_tab_review": ("複盤", "Review"),
-    "rv_help": ("每個人這場的數字 vs 他自己用同職業打的平常數字（隊友、對手：overlay 查他時抓的近 {n} 場；你：本機紀錄）。"
-                "同職業少於 {k} 場顯示「數據不足」。傷害/分比平常低 {lo} 以上、或死亡比平常多 {d} 次以上標紅。",
-                "Each player's numbers this match vs their own usual on the same class (teammates and opponents: the last {n} "
-                "matches fetched when the overlay looked them up; you: your local record). Fewer than {k} matches on the class "
-                "shows \"not enough data\". Red: damage/min {lo}+ below usual, or {d}+ more deaths than usual."),
+    "an_tab_bands": ("分段", "By rating"),
+    "bd_help": ("依開打前分數每 100 分一段，看你的傷害、控場、死亡隨分數的變化（跟著上方的職業、日期篩選）。"
+                "每分鐘的數字＝這段總量 ÷ 總分鐘（長的場次佔比較重）。"
+                "少於 {n} 場的分段灰色顯示，不拿來比較；◀ 是你最近一場所在的分段。",
+                "Your damage, CC and deaths by 100-point rating band (rating before the match; follows the class and date "
+                "filters above). Per-minute numbers are the band's total divided by its total minutes (longer matches "
+                "weigh more). Bands with fewer than {n} matches are gray and not compared; ◀ marks the band of your latest match."),
+    "bd_col_min": ("平均分鐘", "Avg minutes"),
+    "bd_col_band": ("分段", "Band"),
+    "bd_col_ccm": ("控場/分", "CC/min"),
+    "bd_col_d": ("你死", "Your deaths"),
+    "bd_col_mate_d": ("隊友合計死", "Teammate deaths"),
+    "bd_col_taken": ("承受傷害/分", "Damage taken/min"),
+    "bd_col_opp": ("對手平均分", "Opponent rating"),
+    "bd_head": ("目前 {b} 分段（{n} 場）傷害/分 {v}：", "Current band {b} ({n} matches), damage/min {v}: "),
+    "bd_below_up": ("有達到 {b} 分以前的平均（{v}）", "at or above your average below {b} ({v})"),
+    "bd_below_down": ("比 {b} 分以前的平均（{v}）低 {p}", "{p} below your average below {b} ({v})"),
+    "bd_prev_up": ("比 {b} 分段（{v}）高 {p}", "{p} above the {b} band ({v})"),
+    "bd_prev_down": ("比 {b} 分段（{v}）低 {p}", "{p} below the {b} band ({v})"),
+    "bd_but": ("，但", ", but "),
+    "bd_and": ("，也", ", and "),
+    "bd_few": ("（這段場數還少）", " (few matches in this band so far)"),
+    "bd_no_compare": ("還沒有更低分段的資料可以比", "no lower bands to compare yet"),
+    "rv_help": ("每個人這場的數字 vs 他自己用同職業、在同一個分數分段（每 100 分，看他這場開打前的分數）打的平常數字，"
+                "另列同職業不分分段的整體平常（隊友、對手：overlay 查他時抓的近 {n} 場；你：本機紀錄）。"
+                "場數少於 {k} 場顯示「數據不足」。傷害/分比平常低 {lo} 以上、或死亡比平常多 {d} 次以上標紅。"
+                "存活：overlay 對戰中每秒量隊伍欄血條算出（有開 overlay 的場次才有；滑鼠停在上面看每回合）；"
+                "每回合倒下順序：這回合全場（我方、對手一起算）第幾個倒下，1＝第一個，0＝活到回合結束。",
+                "Each player's numbers this match vs their own usual on the same class in the same 100-point rating band "
+                "(their rating before this match), plus their usual across all bands (teammates and opponents: the last {n} "
+                "matches fetched when the overlay looked them up; you: your local record). Fewer than {k} matches "
+                "shows \"not enough data\". Red: damage/min {lo}+ below usual, or {d}+ more deaths than usual. "
+                "Alive: measured from the team HP bars every second while the overlay runs (hover for each round); "
+                "down order per round: which player down this round across both teams, 1 = first, "
+                "0 = alive at the end of the round."),
     "rv_col_time": ("時間", "Time"),
     "rv_col_result": ("結果", "Result"),
-    "rv_col_me": ("你 vs 平常", "You vs usual"),
+    "rv_col_me": ("你 vs 同分段", "You vs band"),
     "rv_col_verdict": ("結論", "Verdict"),
     "rv_col_side": ("隊伍", "Team"),
     "rv_col_name": ("名字", "Name"),
-    "rv_col_dpm": ("傷害/分", "Damage/min"),
-    "rv_col_norm": ("平常", "Usual"),
+    "rv_col_dpm": ("傷害/總時間(分)", "Damage/total min"),
+    "rv_col_norm": ("同分段平常", "Usual (band)"),
     "rv_col_rel": ("差", "Diff"),
+    "rv_col_norm_all": ("整體平常", "Usual (all)"),
+    "rv_col_rel_all": ("差（整體）", "Diff (all)"),
+    "rv_col_me_all": ("你 vs 整體", "You vs all"),
     "rv_col_kd": ("殺/死（平常）", "K/D (usual)"),
     "rv_col_cc": ("控場", "CC"),
     "rv_col_share": ("傷害佔比", "Damage share"),
+    "rv_col_alive": ("存活（比例）", "Alive (share)"),
+    "rv_col_dpm_alive": ("傷害/存活時間(分)", "Damage/alive min"),
+    "an_current_mate": ("這場的隊友有這個職業", "A teammate this match plays this class"),
+    "an_current_enemy": ("這場的對手有這個職業", "An opponent this match plays this class"),
+    "rv_col_order": ("每回合倒下順序", "Down order per round"),
+    "rv_order_tip": ("依回合順序：這回合全場（我方、對手 6 人一起算）第幾個倒下，1＝第一個；同一秒倒下同一個數字；0＝活到回合結束；-＝開打時血條就是空的（斷線、沒進場）",
+                     "In round order: which player down this round across both teams (all 6 counted), 1 = first; "
+                     "players down in the same second share a number; 0 = alive at the end of the round; "
+                     "- = HP bar already empty when the round started (disconnected)"),
+    "rv_rounds": ("每回合存活：{r}", "Alive per round: {r}"),
     "rv_you": ("你", "You"),
     "rv_mate": ("隊友", "Teammate"),
     "rv_mates": ("隊友（每人）", "Teammates (each)"),

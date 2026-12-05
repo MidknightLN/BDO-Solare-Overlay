@@ -280,3 +280,19 @@ def test_hint_thresholds_follow_checkboxes(app):
     assert not w.sp_opp.isEnabled()
     w._fill_hints(A.DEFAULTS["hints"], A.DEFAULTS["rules"])
     assert w.sp_recent.isEnabled() is A.DEFAULTS["hints"]["recent_wr"]
+
+
+def test_class_tables_mark_current_match(app):
+    w, _, _ = make({"my_nick": "我自己"})
+    M.fill_table(w.tb_mates, [[M.class_item(c, 1, 0), M.NumItem("1")] for c in (1, 2, 3)])
+    M.fill_table(w.tb_enemies, [[M.class_item(c, 1, 0), M.NumItem("1")] for c in (1, 2, 3)])
+    card = lambda c, me=False: {"nick": "x", "class": c, "branch": 1, "me": me}
+    w.on_mates([card(2), card(None)], [None, None], "")
+    lit = lambda t: [i for i in range(t.rowCount()) if t.item(i, 0).background().color() == M.CURRENT_BG]
+    assert lit(w.tb_mates) == [1] and lit(w.tb_enemies) == []
+    w.on_mate_updated(0, card(3), None)                     # 改名重查：那一位換成別的職業
+    assert lit(w.tb_mates) == [2]
+    w.on_sides([(card(1, me=True), None, 0), (card(2), None, 0)], [(card(3), None, 0)], (), "left")
+    assert lit(w.tb_mates) == [1] and lit(w.tb_enemies) == [2]     # 自己的職業不標
+    w.on_left()
+    assert lit(w.tb_mates) == [] and lit(w.tb_enemies) == []

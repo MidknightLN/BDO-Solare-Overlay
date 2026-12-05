@@ -155,7 +155,10 @@ class Worker(QObject):
 
     @Slot()
     def stop(self):
-        """結束前在本執行緒停掉計時器（跨執行緒停止 Qt 計時器會出警告）。"""
+        """結束前在本執行緒停掉計時器（跨執行緒停止 Qt 計時器會出警告）；對戰中關閉時先存這場的血條紀錄。"""
+        rec = self.tracker.take_unsaved() if getattr(self, "tracker", None) else None
+        if rec:
+            self._save_survival(rec)
         if getattr(self, "timer", None):
             self.timer.stop()
             self.timer.deleteLater()
@@ -209,6 +212,9 @@ class Worker(QObject):
         if self.tracker.state == "idle":
             return
         self._log_event("遊戲關閉 → 視為離場")
+        rec = self.tracker.take_unsaved()
+        if rec:
+            self._save_survival(rec)
         self.tracker.state, self.tracker.sides, self.tracker.misses = "idle", None, 0
         self.tracker.arena_server, self.tracker.server_off = None, 0
         self._queue_icons()
@@ -218,6 +224,16 @@ class Worker(QObject):
         self.match_summary.emit(stats)
         self.left.emit()
         self.refresh_tries, self.next_refresh = self.REFRESH_TRIES, 0.0
+
+    def _save_survival(self, rec):
+        """這場的血條紀錄存到 cache/survival_<伺服器>.jsonl（複盤算存活時間用）。"""
+        from solare import survival
+        try:
+            survival.save(rec)
+            res = survival.analyze(rec["samples"], rec.get("scale", 1.0))
+            self._log_event(f"存活紀錄：{len(rec['samples'])} 筆、{len(res['rounds'])} 回合、存活秒數 {res['alive']}")
+        except Exception as e:
+            self._log_event(f"存活紀錄失敗：{e}")
 
     def _queue_icons(self):
         """離場時收這場截到的職業圖示。
@@ -331,6 +347,8 @@ class Worker(QObject):
                 self.started.emit()
             elif kind == "sides":
                 self._resolve_sides(ev[1], ev[2], ev[3], ev[4])
+            elif kind == "survival":
+                self._save_survival(ev[1])
             elif kind == "left":
                 self._queue_icons()
                 self.known, self.sides_state = [], None
@@ -379,6 +397,7 @@ class Worker(QObject):
         finally:
             A.set_deadline(None)
         mine = sorted(mine_fixed + mine, key=lambda x: x[2])
+        enemy = self._fill_unread(enemy)
         if me_y is not None:
             try:
                 mine.append((self._my_card(), self.my_rating_val, me_y))
@@ -390,6 +409,15 @@ class Worker(QObject):
             return
         self.sides_state = [mine, enemy, geom, mine_side]   # 修改對手名字時重算、重畫
         self._emit_sides()
+
+    def _fill_unread(self, enemy):
+        """隊伍欄有列讀不到名字：補一格空白的對手（名字空白、標「讀不到」），懸浮面板照樣能打字查詢。"""
+        lay = self.tracker.layout
+        tol = lay.slot_tolerance
+        for y in lay.slots:
+            if not any(abs(e[2] - y) < tol for e in enemy):
+                enemy.append(({**S.card_from_matches("", []), "verified": False, "unread": True}, None, y))
+        return sorted(enemy, key=lambda x: x[2])
 
     def _emit_sides(self):
         """對手提示依最新的雙方資料重算（先拿掉舊的提示），再送給畫布與懸浮面板。"""
@@ -885,6 +913,7 @@ class Overlay(QWidget):
             card, r, _ = enemy[k]
             if not name.hasFocus():
                 name.setText(card["nick"])
+            name.setPlaceholderText(T("unread_type") if card.get("unread") else "")
             show_class(cls, br, card["class"], card["branch"])
             set_info(info, "  ".join(t for t, _, _ in card_segments(card, r) if t.strip() != card["nick"]))
             for w in (name, cls, br, info):
@@ -1097,6 +1126,8 @@ def card_segments(card, rating, black=False):
         seg.append(("  " + badge, color, True))
     if card.get("class_wr") is not None:
         seg.append(("  " + T("class_wr_short", p=f"{card['class_wr']:.0%}", n=card["class_n"]), WHITE, False))
+    elif card.get("unread"):
+        seg.append(("  " + T("unread"), RED, False))
     elif card.get("failed"):
         seg.append(("  " + T("failed"), RED, False))
     elif not card.get("verified"):
@@ -1356,6 +1387,9 @@ class OverlayController(QObject):
             worker.waiting.connect(self.mw.on_waiting)
             worker.started.connect(self.mw.on_started)
             worker.left.connect(self.mw.on_left)
+            worker.mates_ready.connect(self.mw.on_mates)        # 相性表標出這場的隊友／對手職業
+            worker.mate_updated.connect(self.mw.on_mate_updated)
+            worker.sides_ready.connect(self.mw.on_sides)
         # Qt 的 show() 只在偵測執行緒啟動前呼叫；之後懸浮面板用 ShowWindowAsync 切換、
         # 畫布只重畫內容（Qt 的 show()/hide() 會同步等其他執行緒，和偵測執行緒死結過）
         from solare import capture
