@@ -348,6 +348,9 @@ MSG.update({
     "an_current_mate": ("這場的隊友有這個職業", "A teammate this match plays this class"),
     "an_current_enemy": ("這場的對手有這個職業", "An opponent this match plays this class"),
     "rv_col_order": ("每回合倒下順序", "Down order per round"),
+    "rv_mark": ("加入黑名單：{nick}", "Add to blacklist: {nick}"),
+    "rv_unmark": ("從黑名單移除：{nick}", "Remove from blacklist: {nick}"),
+    "rv_black_name": ("［黑名單］{nick}", "[blacklisted] {nick}"),
     "rv_order_tip": ("依回合順序：這回合全場（我方、對手 6 人一起算）第幾個倒下，1＝第一個；同一秒倒下同一個數字；0＝活到回合結束；-＝開打時血條就是空的（斷線、沒進場）",
                      "In round order: which player down this round across both teams (all 6 counted), 1 = first; "
                      "players down in the same second share a number; 0 = alive at the end of the round; "

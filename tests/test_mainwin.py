@@ -296,3 +296,17 @@ def test_class_tables_mark_current_match(app):
     assert lit(w.tb_mates) == [1] and lit(w.tb_enemies) == [2]     # 自己的職業不標
     w.on_left()
     assert lit(w.tb_mates) == [] and lit(w.tb_enemies) == []
+
+
+def test_review_detail_marks_blacklisted_players(app):
+    w, ctl, _ = make({"my_nick": "我自己", "blacklist": ["雷隊友"]})
+    stats = {"cls": (0, 1), "band": 1600, "dpm": 10000, "k": 1, "d": 1, "cc": 1, "share": 0.3}
+    row = lambda side, nick: {"side": side, "nick": nick, "stats": stats, "norm": None, "norm_all": None,
+                              "rel": None, "rel_all": None, "dd": None, "flag": None, "alive": None}
+    w._rv = [({}, [row("me", "我自己"), row("mate", "雷隊友"), row("enemy", "對手甲")])]
+    M.fill_table(w.tb_rv_matches, [[M.NumItem("x")]])
+    w.tb_rv_matches.item(0, 0).setData(M.Qt.UserRole, 0)
+    w.tb_rv_matches.selectRow(0)
+    names = [w.tb_rv_detail.item(i, 1).text() for i in range(3)]
+    assert names == ["我自己", M.T("rv_black_name", nick="雷隊友"), "對手甲"]
+    assert w.tb_rv_detail.item(2, 1).data(M.Qt.UserRole) == ("對手甲", "enemy")   # 右鍵選單用：名字＋哪一方

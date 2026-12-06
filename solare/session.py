@@ -293,6 +293,20 @@ def is_blacklisted(nick, blacklist):
     return any(nick.lower() == b.lower() or (len(b) >= 3 and similar(nick, b)) for b in blacklist)
 
 
+def toggle_blacklist(blacklist, nick, saved=()):
+    """標記／取消標記（原地修改 blacklist）：先併入 saved（檔案裡的名單，程式執行中手動編輯加的人也保留），
+    名單裡已有這個人（含 OCR 錯一字）就移除，否則加入。回傳 True＝加入、False＝移除。"""
+    for b in saved:
+        if b not in blacklist:
+            blacklist.append(b)
+    hit = [b for b in blacklist if is_blacklisted(nick, [b])]
+    for b in hit:
+        blacklist.remove(b)
+    if not hit:
+        blacklist.append(nick)
+    return not hit
+
+
 def evaluate(profile, my_rating, mates, ratings, blacklist=()):
     """my_rating：遊戲內索拉雷面板讀到的自己分數；沒有就用個人檔案存的值。
     blacklist：使用者標記過的玩家，隊友中有任何一位 → 提醒（排在最前面）。"""
@@ -460,23 +474,31 @@ def load_icon_queue():
 
 
 # ---------------------------------------------------------------- 自己的資訊、對手提示
-DAY_START_HOUR = 5   # 「今日」從清晨 5 點算起（索拉雷平日 17:00、假日 13:00 開到凌晨 1 點，打到半夜還算同一天）
+DAY_START_HOUR = 5   # 「今日」從伺服器時間清晨 5 點算起（索拉雷開到半夜、最晚凌晨 1 點，打到半夜還算同一天）
+# 各伺服器的時區（UTC 時差，小時）；夏令時間差 1 小時不影響清晨 5 點換日
+SERVER_UTC_OFFSET = {"TW": 8, "ASIA": 8, "KR": 9, "JP": 9, "NA": -8, "EU": 0, "SA": -3, "RU": 3, "TR": 3}
+
+
+def game_day(t, region=None):
+    """某個時間點算伺服器的哪一天（t：帶時區的 datetime；不帶時區當本機時間）。"""
+    from datetime import timedelta, timezone
+    off = SERVER_UTC_OFFSET.get(region or A.REGION, 8)
+    return (t.astimezone(timezone.utc) + timedelta(hours=off - DAY_START_HOUR)).date()
+
+
+def match_day(m, region=None):
+    """這場算伺服器的哪一天（API 的 match_date 是 UTC）。"""
+    from datetime import datetime
+    return game_day(datetime.fromisoformat(m["match_date"].replace("Z", "+00:00")), region)
 
 
 def my_summary(nick, matches, rating, now=None):
     """自己的資訊（不花 API，用本機場次快取）：職業、分數、近 20 場勝率、今日戰績、目前連勝／連敗。
     matches = history.cached() 的結果（新到舊，已排除練習賽）。"""
-    from datetime import datetime, timedelta
-    now = now or datetime.now()
-    start = now.replace(hour=DAY_START_HOUR, minute=0, second=0, microsecond=0)
-    if now < start:
-        start -= timedelta(days=1)
-
-    def local(m):
-        return datetime.fromisoformat(m["match_date"].replace("Z", "+00:00")).astimezone().replace(tzinfo=None)
-
+    from datetime import datetime
+    day = game_day(now or datetime.now().astimezone())
     recent = matches[:A.RULES["recent_n"]]
-    today = [m for m in matches if local(m) >= start]
+    today = [m for m in matches if match_day(m) == day]
     streak = 0
     for m in matches:
         if streak and bool(m["is_winner"]) != (streak > 0):

@@ -4,7 +4,7 @@
 每場的 rank_rating 是賽後分數；開打前分數＝賽後分數 − 該場加減分。
 """
 from collections import Counter, defaultdict
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from solare import advisor as A
 
@@ -23,9 +23,9 @@ def local_time(m):
 
 
 def game_day(m):
-    """這場算哪一天：清晨 session.DAY_START_HOUR 點以前算前一天（索拉雷開到凌晨 1 點，打到半夜還是同一天）。"""
-    from solare.session import DAY_START_HOUR
-    return (local_time(m) - timedelta(hours=DAY_START_HOUR)).date()
+    """這場算哪一天：依設定的伺服器時區，清晨 session.DAY_START_HOUR 點以前算前一天（打到半夜還是同一天）。"""
+    from solare.session import match_day
+    return match_day(m)
 
 
 def pre_rating(m, nick):

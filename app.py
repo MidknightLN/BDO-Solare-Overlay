@@ -998,18 +998,8 @@ class Overlay(QWidget):
         if not nick or nick == "?":
             self.status.setText(T("no_name_to_mark"))
             return
-        # 先合併檔案裡的黑名單（程式執行中手動編輯 config.json 加的人也要保留）
-        for b in load_config().get("blacklist", []):
-            if b not in self.blacklist:
-                self.blacklist.append(b)
-        hit = [b for b in self.blacklist if S.is_blacklisted(nick, [b])]
-        if hit:
-            for b in hit:
-                self.blacklist.remove(b)
-            self.status.setText(T("unmarked", nick=nick))
-        else:
-            self.blacklist.append(nick)
-            self.status.setText(T("marked_msg", nick=nick))
+        added = S.toggle_blacklist(self.blacklist, nick, load_config().get("blacklist", []))
+        self.status.setText(T("marked_msg" if added else "unmarked", nick=nick))
         save_config(self.cfg, ["blacklist"])
         self.recompute()
 
@@ -1480,6 +1470,14 @@ class OverlayController(QObject):
         self.overlay = self.canvas = self.worker = self.thread = self.notifier = None
         self.busy = False
         self.changed.emit()
+
+    def toggle_blacklist(self, nick):
+        """主視窗（複盤）標記／取消標記玩家；overlay 開著時懸浮面板馬上重算。回傳 True＝加入。"""
+        added = S.toggle_blacklist(self.cfg.setdefault("blacklist", []), nick, load_config().get("blacklist", []))
+        save_config(self.cfg, ["blacklist"])
+        if self.overlay is not None:
+            self.overlay.recompute()
+        return added
 
     def toggle_panel(self):
         if self.overlay is not None:

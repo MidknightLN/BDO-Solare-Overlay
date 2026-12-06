@@ -10,11 +10,11 @@ def match(hours_ago, win, vary, now):
             "allies": [{"user_nickname": "me", "class_type": 30, "skill_branch_type": 1}]}
 
 
-def test_my_summary_today_and_streak():
-    now = datetime(2026, 12, 1, 1, 30)            # 凌晨 1:30：「今日」從前一天 5 點算起
-    local = now.astimezone()
-    ms = [match(0.2, False, -25, local), match(0.6, False, -24, local), match(1, True, 27, local),
-          match(30, True, 30, local)]                # 新到舊；最後一場是昨天以前
+def test_my_summary_today_and_streak(monkeypatch):
+    monkeypatch.setattr(S.A, "REGION", "TW")
+    now = datetime(2026, 12, 1, 1, 30, tzinfo=timezone(timedelta(hours=8)))   # 台服凌晨 1:30：「今日」從前一天 5 點算起
+    ms = [match(0.2, False, -25, now), match(0.6, False, -24, now), match(1, True, 27, now),
+          match(30, True, 30, now)]                  # 新到舊；最後一場是昨天以前
     d = S.my_summary("me", ms, 1550, now=now)
     assert (d["today_n"], d["today_w"], d["today_pts"]) == (3, 1, -22)
     assert d["streak"] == -2 and d["class"] == (30, 1)
@@ -52,3 +52,13 @@ def test_opponent_hints_no_protect_without_high_enemy():
 def test_opponent_hints_unknown_rating():
     mine = [(card("隊友甲"), 1500, 0.45)]
     assert S.opponent_hints(mine, [(card("高"), 1900, 0.5)], None) == (mine, [(card("高"), 1900, 0.5)])
+
+
+def test_my_summary_today_follows_server_time_zone(monkeypatch):
+    monkeypatch.setattr(S.A, "REGION", "NA")
+    now = datetime(2026, 12, 6, 7, 30, tzinfo=timezone.utc)      # 美西 12/05 23:30
+    ms = [match(1, True, 20, now), match(3, True, 20, now),      # 美西 22:30、20:30：今日
+          match(10, False, -20, now)]                            # 美西 13:30 → 還是 12/05
+    assert S.my_summary("me", ms, 1550, now=now)["today_n"] == 3
+    now = datetime(2026, 12, 6, 13, 30, tzinfo=timezone.utc)     # 美西 12/06 05:30：換日了
+    assert S.my_summary("me", ms, 1550, now=now)["today_n"] == 0

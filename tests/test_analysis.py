@@ -193,11 +193,17 @@ def test_peak_rating():
     assert AN.peak([], "TestUser") is None
 
 
-def test_game_day_counts_after_midnight_as_previous_day():
-    from datetime import datetime, timezone
-    at = lambda s: {"match_date": datetime.fromisoformat(s).astimezone(timezone.utc).isoformat().replace("+00:00", "Z")}
-    assert AN.game_day(at("2026-12-06T00:40:00")) == date(2026, 12, 5)     # 凌晨 1 點前收場：算前一天
-    assert AN.game_day(at("2026-12-06T17:10:00")) == date(2026, 12, 6)
+def test_game_day_counts_after_midnight_as_previous_day(monkeypatch):
+    at = lambda s: {"match_date": s}                                        # API 是 UTC
+    monkeypatch.setattr(AN.A, "REGION", "TW")
+    assert AN.game_day(at("2026-12-05T16:40:00Z")) == date(2026, 12, 5)     # 台服凌晨 0:40 收場：算前一天
+    assert AN.game_day(at("2026-12-06T09:10:00Z")) == date(2026, 12, 6)     # 台服 17:10
+    monkeypatch.setattr(AN.A, "REGION", "NA")
+    assert AN.game_day(at("2026-12-06T07:30:00Z")) == date(2026, 12, 5)     # 美西 23:30：還是 12/05
+    assert AN.game_day(at("2026-12-06T16:00:00Z")) == date(2026, 12, 6)     # 美西 08:00
+    monkeypatch.setattr(AN.A, "REGION", "EU")
+    assert AN.game_day(at("2026-12-06T04:59:00Z")) == date(2026, 12, 5)
+    assert AN.game_day(at("2026-12-06T05:00:00Z")) == date(2026, 12, 6)
 
 
 def test_decision_match_long_match_and_earliest():

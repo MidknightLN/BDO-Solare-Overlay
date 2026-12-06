@@ -23,7 +23,7 @@ from PySide6.QtCharts import QChart, QChartView, QLineSeries, QValueAxis
 from PySide6.QtCore import QDate, QObject, QSize, QTimer, Qt, Signal, Slot
 from PySide6.QtGui import QBrush, QColor, QGuiApplication, QPainter
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QFrame, QScrollArea, QSizePolicy, QComboBox, QDateEdit, QDoubleSpinBox, QFileDialog,
-                               QFormLayout, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QMessageBox,
+                               QFormLayout, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QMenu, QMessageBox,
                                QProgressBar, QPushButton, QSpinBox, QStackedWidget, QTableWidget,
                                QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
 
@@ -31,6 +31,7 @@ from solare import __version__
 from solare import advisor as A
 from solare import analysis as AN
 from solare import i18n
+from solare import session
 from solare.i18n import t as T
 
 SW_HIDE, SW_RESTORE = 0, 9
@@ -769,6 +770,8 @@ class MainWindow(QWidget):
                                         T("rv_col_share"), T("rv_col_alive"), T("rv_col_order"),
                                         T("rv_col_dpm_alive")])
         self.tb_rv_matches.itemSelectionChanged.connect(self._show_review)
+        self.tb_rv_detail.setContextMenuPolicy(Qt.CustomContextMenu)      # 右鍵：事後標記／取消標記這位玩家
+        self.tb_rv_detail.customContextMenuRequested.connect(self._review_menu)
         bl.addWidget(self.tb_rv_matches, 1)
         bl.addWidget(self.tb_rv_detail)
         fit_rows(self.tb_rv_detail, 6)          # 一場固定 6 人：剛好放得下，其餘高度給場次列表
@@ -835,6 +838,7 @@ class MainWindow(QWidget):
         if i is None or i >= len(self._rv):
             return
         side_text = {"me": T("rv_you"), "mate": T("rv_mate"), "enemy": T("rv_enemy")}
+        black = self.cfg.get("blacklist", [])
         rows = []
         for j, r in enumerate(self._rv[i][1]):
             s, n, na = r["stats"], r["norm"], r["norm_all"]
@@ -862,7 +866,10 @@ class MainWindow(QWidget):
             order_item.setToolTip(T("rv_order_tip"))
             pct = lambda v: NumItem("-" if v is None else f"{v:+.0%}", -9 if v is None else v,
                                     None if v is None else signed_color(v))
-            rows.append([NumItem(side_text[r["side"]], j), NumItem(r["nick"], j, color),
+            name = NumItem(T("rv_black_name", nick=r["nick"]) if r["side"] != "me" and session.is_blacklisted(r["nick"], black)
+                           else r["nick"], j, color)
+            name.setData(Qt.UserRole, (r["nick"], r["side"]))
+            rows.append([NumItem(side_text[r["side"]], j), name,
                          NumItem(A.class_label(*s["cls"]), j),
                          NumItem("-" if s["band"] is None else str(s["band"]), s["band"] or 0),
                          NumItem(f"{s['dpm'] / 1000:.1f}k", s["dpm"]),
@@ -872,6 +879,21 @@ class MainWindow(QWidget):
                          NumItem(str(s["cc"]), s["cc"]), NumItem(f"{s['share']:.0%}", s["share"]),
                          alive_item, order_item, NumItem("-" if dpa is None else f"{dpa / 1000:.1f}k", dpa or 0)])
         fill_table(self.tb_rv_detail, rows, False)
+
+    def _review_menu(self, pos):
+        """複盤明細右鍵：把這場的隊友或對手加入／移出黑名單（不用當下在懸浮面板按）。"""
+        it = self.tb_rv_detail.itemAt(pos)
+        name = self.tb_rv_detail.item(it.row(), 1) if it else None
+        nick, side = (name.data(Qt.UserRole) or (None, None)) if name else (None, None)
+        if not nick or side == "me":
+            return
+        black = session.is_blacklisted(nick, self.cfg.get("blacklist", []))
+        menu = QMenu(self)
+        act = menu.addAction(T("rv_unmark" if black else "rv_mark", nick=nick))
+        if menu.exec(self.tb_rv_detail.viewport().mapToGlobal(pos)) is act:
+            added = self.ctl.toggle_blacklist(nick)
+            self.notify(T("marked_msg" if added else "unmarked", nick=nick))
+            self._show_review()
 
     @Slot(int)
     def _on_page(self, row):

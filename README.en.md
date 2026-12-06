@@ -205,7 +205,7 @@ The **main window** opens (menu on the left):
 已加入黑名單：PlayerA                                            資料來源：Down Attack
 ```
 
-- **The top line is your own info**: rating, last-20 win rate, today's record (counted from 5 a.m.), and current win/losing streak; computed from the local match cache with no API cost
+- **The top line is your own info**: rating, last-20 win rate, today's record (counted from 5 a.m. server time of the server chosen in Settings, so late-night games count as the same day; match-analysis dates work the same way), and current win/losing streak; computed from the local match cache with no API cost
 - **Reminders** (orange ⚠), one line per triggered rule:
   - "你標記過的玩家：name" (a player you marked; blacklist)
   - "當前隊友分數落差較大，需小心" (large rating gap with a teammate, be careful)
@@ -243,6 +243,7 @@ The **main window** opens (menu on the left):
 #### 3-3 Blacklist
 
 - The "**標記**" (mark) button at the right end of each teammate row: click to add them to the blacklist (it turns into a red "**取消標記**" (unmark)); click again to remove
+- Marking later: in the main window, Match analysis → Review, click a match, then right-click a player row below and choose "Add to blacklist / Remove from blacklist" (teammates and opponents both work); blacklisted names are prefixed with "[blacklisted]" ("［黑名單］" in Chinese), and the floating panel is re-evaluated right away if the overlay is running
 - A blacklisted teammate → the reminder "**你標記過的玩家：name**" (a player you marked), listed before all other reminders
 - After the match starts, blacklisted players (including enemies) get a red "**雷**" mark next to their HP bar
 - The list is stored in the `blacklist` field of `config.json` and can be edited directly
@@ -296,7 +297,7 @@ Reminder switches and thresholds can be changed on the main window's Reminders p
 | `hint_language` | Overlay display language: `zh-TW` or `en` (reminders, reasons, class names, HP-bar info, menus) |
 | `rules` | Thresholds, e.g. `rating_gap_hard` (how far below you a teammate must be to trigger a reminder), `opp_gap` (how far above/below you an opponent must be to show a hint), `zero_grab_remind` (how low your zero-grab effect must be to remind), `alt_max` (at most how many of a teammate's last 20 matches on this class count as learning). Full list: `RULES` in `solare/advisor.py` |
 | `hints` | On/off per reminder: `blacklist`, `rating_gap`, `zero_grab`, `alt_class` (teammate learning a class), `recent_wr` (recent win rate), `opp_high` (opponent much higher, including "protect" / "stay safe"), `opp_low` (opponent much lower), `opp_alt` (opponent learning a class) |
-| `blacklist` | Blacklist (clicking "標記"/"Mark" on the floating panel also writes here) |
+| `blacklist` | Blacklist (clicking "標記"/"Mark" on the floating panel or adding from the Review right-click menu also writes here) |
 | `show_in_screenshot` | When `true`, the overlay appears in screenshots (for bug reports); keep it `false` normally |
 | `obs` | OBS streaming: `enabled` (default `false`), `port` (default 8765); see "3-6 OBS streaming" |
 

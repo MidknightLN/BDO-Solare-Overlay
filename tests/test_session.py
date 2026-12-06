@@ -218,3 +218,12 @@ def test_manual_lookup_does_not_reuse_similar_id(monkeypatch):
     assert fetched == ["甲乙丙丁己"] and card["nick"] == "甲乙丙丁己"
     assert S.lookup("甲乙丙丁戊", known, exact=True)[0]["nick"] == "甲乙丙丁戊" and len(fetched) == 1   # 同名：沿用
     assert S.find_known(["甲乙丙丁庚"], known)[0]["nick"] in ("甲乙丙丁戊", "甲乙丙丁己")       # OCR 寫法：錯字版仍可沿用
+
+
+def test_toggle_blacklist_adds_removes_and_keeps_file_entries():
+    bl = ["舊雷"]
+    assert S.toggle_blacklist(bl, "雷隊友", saved=["手動加的"]) is True
+    assert bl == ["舊雷", "手動加的", "雷隊友"]                      # 檔案裡手動加的人也併進來
+    assert S.toggle_blacklist(bl, "雷隊友") is False and bl == ["舊雷", "手動加的"]
+    assert S.toggle_blacklist(bl, "金木火", saved=["金木水"]) is False   # OCR 錯一字也算同一個人：移除
+    assert "金木水" not in bl

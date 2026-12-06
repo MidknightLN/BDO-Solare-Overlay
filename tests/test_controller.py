@@ -77,3 +77,13 @@ def test_unread_enemy_row_still_editable():
     assert [e[0]["nick"] for e in enemy[:2]] == ["對手甲", "對手乙"]
     texts = [t for t, _, _ in APP.card_segments(enemy[2][0], None)]
     assert any("讀不到名字" in t for t in texts)
+
+
+def test_toggle_blacklist_from_main_window(monkeypatch):
+    disk = {"blacklist": ["手動加的"]}
+    monkeypatch.setattr(APP, "load_config", lambda: dict(disk))
+    monkeypatch.setattr(APP, "save_config", lambda cfg, keys: disk.update({k: list(cfg[k]) for k in keys}))
+    ctl = APP.OverlayController({"region": "TW"})
+    assert ctl.toggle_blacklist("雷隊友") is True
+    assert disk["blacklist"] == ["手動加的", "雷隊友"]
+    assert ctl.toggle_blacklist("雷隊友") is False and disk["blacklist"] == ["手動加的"]
