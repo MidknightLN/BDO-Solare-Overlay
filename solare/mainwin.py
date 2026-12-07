@@ -202,7 +202,8 @@ def fit_rows(t, n):
     t.setFixedHeight(h + 2 * t.frameWidth() + t.horizontalScrollBar().sizeHint().height())
 
 
-CURRENT_BG = QColor(255, 200, 0, 70)     # 相性表裡這場的隊友／對手職業整列底色
+CURRENT_BG = QColor(255, 200, 0)         # 相性表裡這場的隊友／對手職業：職業名稱那一格的底色（數值格不上色，綠／紅字才看得清楚）
+CURRENT_FG = QColor(0, 0, 0)
 
 
 def class_item(cls, branch, value):
@@ -213,14 +214,19 @@ def class_item(cls, branch, value):
 
 
 def mark_rows(t, keys, tip):
-    """表格第一欄記的 (職業, 分支) 在 keys 裡的列整列上底色。"""
+    """表格第一欄記的 (職業, 分支) 在 keys 裡的列：職業名稱那一格上黃底，整列字加粗。"""
     for i in range(t.rowCount()):
         first = t.item(i, 0)
         on = first is not None and first.data(Qt.UserRole) in keys
+        if first is not None:
+            first.setBackground(CURRENT_BG if on else QBrush())
+            first.setForeground(CURRENT_FG if on else QBrush())
         for j in range(t.columnCount()):
             it = t.item(i, j)
             if it is not None:
-                it.setBackground(CURRENT_BG if on else QBrush())
+                f = it.font()
+                f.setBold(on)
+                it.setFont(f)
                 it.setToolTip(tip if on else "")
 
 

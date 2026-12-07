@@ -294,6 +294,8 @@ def test_class_tables_mark_current_match(app):
     assert lit(w.tb_mates) == [2]
     w.on_sides([(card(1, me=True), None, 0), (card(2), None, 0)], [(card(3), None, 0)], (), "left")
     assert lit(w.tb_mates) == [1] and lit(w.tb_enemies) == [2]     # 自己的職業不標
+    v = w.tb_mates.item(1, 1)
+    assert v.background().color() != M.CURRENT_BG and v.font().bold()      # 數值格不上底色（綠／紅字看得清楚），只加粗
     w.on_left()
     assert lit(w.tb_mates) == [] and lit(w.tb_enemies) == []
 
